@@ -1,0 +1,463 @@
+package com.boxlog.app.ui
+
+import android.app.Application
+import android.content.Intent
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.view.Surface
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.viewModelScope
+import com.boxlog.app.audio.SystemInterruptMonitor
+import com.boxlog.app.audio.VoiceAnnouncer
+import com.boxlog.app.clock.NtpClock
+import com.boxlog.app.data.ConfigStore
+import com.boxlog.app.model.AppState
+import com.boxlog.app.model.Bookmark
+import com.boxlog.app.model.CommandType
+import com.boxlog.app.model.RecordingRecord
+import com.boxlog.app.model.RecordingSnapshot
+import com.boxlog.app.model.ScanEvent
+import com.boxlog.app.model.SessionConfig
+import com.boxlog.app.recorder.VideoRecorderController
+import com.boxlog.app.recorder.WatermarkOverlay
+import com.boxlog.app.scanner.BarcodeFilterEngine
+import com.boxlog.app.scanner.MlKitScanAnalyzer
+import com.boxlog.app.state.RecordingSink
+import com.boxlog.app.state.RecordingStateMachine
+import com.boxlog.app.storage.BookmarkJsonStore
+import com.boxlog.app.storage.CommandCardGenerator
+import com.boxlog.app.storage.CrashLog
+import com.boxlog.app.storage.FileNamingHelper
+import com.boxlog.app.storage.VideoRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class WorkbenchUiState(
+    val state: AppState = AppState.IDLE_STOPPED,
+    val waybill: String? = null,
+    val sequence: Int = 0,
+    val elapsedMs: Long = 0L,
+    val tags: List<String> = emptyList(),
+    val stationId: String = "工位01",
+    val storageBytes: Long = 0L,
+    val batteryPercent: Int = -1,
+    val rotationDegrees: Int = 90,
+    /** 画面是否处于水平镜像状态 */
+    val mirrorEnabled: Boolean = false,
+    val timeline: List<String> = emptyList()
+)
+
+/**
+ * 全局编排：状态机 <- 扫码 / 中断，状态机 -> 录制器 / 播报 / UI。
+ */
+class BoxLogViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    val configStore = ConfigStore(app).also { it.bootstrap() }
+    private val bookmarkStore = BookmarkJsonStore()
+    private val announcer = VoiceAnnouncer(app)
+    private val ntp = NtpClock()
+    private val monitor = SystemInterruptMonitor(app)
+    private val overlay = WatermarkOverlay(1080, 1440)
+    private val filter = BarcodeFilterEngine { configStore.current }
+    private val cardGenerator = CommandCardGenerator(app)
+
+    val rootDir: File = File(
+        app.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: app.filesDir,
+        "BoxLog"
+    ).apply { mkdirs() }
+
+    val repository = VideoRepository(app, rootDir, bookmarkStore)
+
+    private var sessionStartedAtEpochMs: Long = 0L
+
+    private val _uiState = MutableStateFlow(WorkbenchUiState(stationId = configStore.current.stationId))
+    val uiState: StateFlow<WorkbenchUiState> = _uiState.asStateFlow()
+
+    private val _history = MutableStateFlow<List<VideoRepository.Item>>(emptyList())
+    val history: StateFlow<List<VideoRepository.Item>> = _history.asStateFlow()
+
+    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val events = _events.asSharedFlow()
+
+    val config: StateFlow<SessionConfig> = configStore.configFlow.stateIn(
+        viewModelScope, SharingStarted.Eagerly, configStore.current
+    )
+
+    private val recorder: VideoRecorderController = VideoRecorderController(
+        context = app,
+        overlay = overlay,
+        rootDir = rootDir,
+        configProvider = { configStore.current },
+        bookmarkStore = bookmarkStore,
+        onSessionSaved = { record ->
+            mainHandler.post {
+                _events.tryEmit("已保存 ${record.waybill}")
+                refreshHistory()
+            }
+        },
+        onError = { message -> mainHandler.post { appendTimeline(message) } },
+        onPipelineFailed = { message ->
+            // 管线级失败：录制已经不可能继续，必须把界面拉回空闲，
+            // 否则按钮卡在「暂停工作」、画面全黑，用户以为还在录。
+            // 录制器自身在失败分支里已经 release，这里不用再 stop。
+            mainHandler.post {
+                appendTimeline("$message，请重新开始工作")
+                runCatching { monitor.stop() }
+                runCatching { stateMachine.onRecordingInterrupted(message, fatal = false) }
+                refreshHistory()
+            }
+        }
+    )
+
+    private val sink = object : RecordingSink {
+        override fun onStateChanged(state: AppState) {
+            mainHandler.post {
+                _uiState.value = _uiState.value.copy(state = state)
+            }
+        }
+
+        override fun onRecordingStarted(snapshot: RecordingSnapshot) {
+            sessionStartedAtEpochMs = ntp.nowEpochMs()
+            recorder.beginSession(snapshot.waybill, snapshot.sequence, sessionStartedAtEpochMs)
+            recorder.updateTags(snapshot.tags)
+            mainHandler.post {
+                _uiState.value = _uiState.value.copy(
+                    waybill = snapshot.waybill,
+                    sequence = snapshot.sequence,
+                    elapsedMs = 0L,
+                    tags = snapshot.tags
+                )
+                appendTimeline("开始录像 ${snapshot.waybill}")
+            }
+        }
+
+        override fun onRecordingFinished(snapshot: RecordingSnapshot) {
+            recorder.finishSession(snapshot)
+            mainHandler.post {
+                _uiState.value = _uiState.value.copy(
+                    waybill = null,
+                    elapsedMs = 0L,
+                    tags = emptyList(),
+                    sequence = 0
+                )
+            }
+        }
+
+        override fun onTagAdded(label: String, bookmark: Bookmark) {
+            val tags = _uiState.value.tags.toMutableList().apply {
+                if (!contains(label)) add(label)
+            }
+            recorder.updateTags(tags)
+            mainHandler.post {
+                _uiState.value = _uiState.value.copy(tags = tags)
+                appendTimeline("标记 $label @ ${bookmark.offsetSec}s")
+            }
+        }
+
+        override fun onAnnounce(text: String) {
+            announcer.speak(text)
+        }
+    }
+
+    private val stateMachine = RecordingStateMachine(
+        configProvider = { configStore.current },
+        sink = sink
+    )
+
+    init {
+        ntp.sync()
+        recorder.watermarkEpochMsProvider = { ntp.nowEpochMs() }
+        recorder.watermarkTimeTrusted = ntp.synced
+        ticker()
+        refreshHistory()
+        viewModelScope.launch(Dispatchers.IO) {
+            val loaded = configStore.awaitReady() ?: return@launch
+            runCatching {
+                repository.cleanupExpired(
+                    loaded.retentionDays,
+                    loaded.protectAbnormalFromCleanup
+                )
+            }
+        }
+    }
+
+    private fun ticker() {
+        viewModelScope.launch {
+            var tick = 0
+            while (isActive) {
+                delay(200)
+                tick++
+                val state = stateMachine.state
+                if (state == AppState.RECORDING) {
+                    _uiState.value = _uiState.value.copy(
+                        elapsedMs = stateMachine.currentElapsedMs()
+                    )
+                }
+                if (tick % 5 == 0) {
+                    recorder.watermarkTimeTrusted = ntp.synced
+                    val available = monitor.availableStorageBytes()
+                    val battery = monitor.batteryPercent()
+                    val rotation = recorder.currentRotationDegrees()
+                    val mirror = recorder.currentMirror()
+                    if (available != _uiState.value.storageBytes ||
+                        battery != _uiState.value.batteryPercent ||
+                        rotation != _uiState.value.rotationDegrees ||
+                        mirror != _uiState.value.mirrorEnabled
+                    ) {
+                        _uiState.value = _uiState.value.copy(
+                            storageBytes = available,
+                            batteryPercent = battery,
+                            rotationDegrees = rotation,
+                            mirrorEnabled = mirror
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** 退后台 / 来电：立即安全封存已落盘内容，不丢片 */
+    fun suspendWork(reason: String) {
+        if (stateMachine.state == AppState.RECORDING) {
+            stateMachine.onRecordingInterrupted(reason, fatal = false)
+            recorder.stop()
+            monitor.stop()
+            refreshHistory()
+        }
+    }
+
+    /** 切回前台重新校准取证时间 */
+    fun syncTime() {
+        ntp.sync()
+        mainHandler.postDelayed({
+            recorder.watermarkTimeTrusted = ntp.synced
+        }, 2_000)
+    }
+
+    // ------------------------------------------------------------ 工作模式
+
+    fun startWork(lifecycleOwner: LifecycleOwner, surfaceProvider: () -> Surface?): Boolean {
+        if (monitor.availableStorageBytes() in 1 until SystemInterruptMonitor.MIN_FREE_BYTES) {
+            appendTimeline("存储空间不足 1GB，无法开始工作")
+            return false
+        }
+        if (!recorder.isRunning) {
+            // 相机 / 编码器 / 权限相关的失败一律就地拦下，绝不把主线程带走
+            val started = runCatching {
+                val analyzer = MlKitScanAnalyzer(filter) { event ->
+                    mainHandler.post { stateMachine.onScan(event) }
+                }
+                recorder.start(
+                    lifecycleOwner = lifecycleOwner,
+                    displaySurfaceProvider = surfaceProvider,
+                    analyzer = analyzer,
+                    rotationDegrees = configStore.current.rotationOverride
+                )
+                monitor.start { interrupt ->
+                    mainHandler.post {
+                        appendTimeline(interrupt.message)
+                        if (interrupt.kind == SystemInterruptMonitor.Kind.CALL ||
+                            interrupt.kind == SystemInterruptMonitor.Kind.STORAGE_LOW ||
+                            interrupt.kind == SystemInterruptMonitor.Kind.ERROR
+                        ) {
+                            stateMachine.onRecordingInterrupted(interrupt.message, interrupt.fatal)
+                        }
+                    }
+                }
+            }
+            if (started.isFailure) {
+                val t = started.exceptionOrNull()
+                CrashLog.record(app, "开始工作", t ?: RuntimeException("未知失败"))
+                appendTimeline("开始工作失败，请检查相机权限后重试")
+                return false
+            }
+        }
+        stateMachine.startWork()
+        _uiState.value = _uiState.value.copy(
+            stationId = configStore.current.stationId,
+            rotationDegrees = recorder.currentRotationDegrees(),
+            mirrorEnabled = recorder.currentMirror()
+        )
+        return true
+    }
+
+    fun pauseWork() {
+        stateMachine.pauseWork()
+        recorder.stop()
+        monitor.stop()
+        refreshHistory()
+    }
+
+    fun attachDisplaySurface(surface: Surface?) {
+        recorder.setDisplaySurface(surface)
+    }
+
+    /** 手动录单：空闲时启动；录制中切换到新单。 */
+    fun manualRecord(
+        waybill: String?,
+        lifecycleOwner: LifecycleOwner,
+        surfaceProvider: () -> Surface?
+    ) {
+        val code = waybill?.trim()?.takeIf { it.isNotEmpty() } ?: run {
+            val stamp = SimpleDateFormat("HHmmss", Locale.CHINA).format(Date())
+            "NOCODE$stamp"
+        }
+        when (stateMachine.state) {
+            AppState.RECORDING -> stateMachine.onWaybill(code)
+            AppState.WAITING_WAYBILL -> stateMachine.onWaybill(code)
+            AppState.IDLE_STOPPED, AppState.ERROR_HALTED -> {
+                if (startWork(lifecycleOwner, surfaceProvider)) {
+                    stateMachine.onWaybill(code)
+                }
+            }
+        }
+    }
+
+    /**
+     * 手动旋转镜头：每次 +180°。
+     *
+     * 只翻 180 而不是 90：画布是按相机真实缓冲区建立的，转 90° 会让画面轴与画布轴错开，
+     * 成片立刻被拉变形。上下颠倒只需要 180°，左右反了用镜像。
+     */
+    fun rotateCamera() {
+        val next = (recorder.currentRotationDegrees() + 180) % 360
+        recorder.applyRotationNow(next)
+        configStore.update { it.copy(rotationOverride = next) }
+        _uiState.value = _uiState.value.copy(rotationDegrees = next)
+        appendTimeline("画面旋转至 ${next}°")
+    }
+
+    /** 水平镜像开关：左右翻转画面（水印文字不翻转） */
+    fun toggleMirror() {
+        val next = !recorder.currentMirror()
+        recorder.applyMirrorNow(next)
+        configStore.update { it.copy(mirrorFlip = next) }
+        _uiState.value = _uiState.value.copy(mirrorEnabled = next)
+        appendTimeline(if (next) "画面已左右镜像" else "已取消镜像")
+    }
+
+    /** 恢复自动方向 + 取消镜像：一键回到默认取景 */
+    fun resetOrientation() {
+        // 先落配置再置 pending：否则 GL 线程可能在两次调用之间用旧配置把 pending 清掉
+        configStore.update { it.copy(rotationOverride = -1, mirrorFlip = false) }
+        recorder.applyMirrorNow(false)
+        recorder.resetRotationToAuto()
+        _uiState.value = _uiState.value.copy(mirrorEnabled = false)
+        appendTimeline("已恢复自动取景方向")
+    }
+
+    fun stopCurrent() {
+        stateMachine.onCommand(CommandType.STOP)
+    }
+
+    fun cancelCurrent() {
+        stateMachine.onCommand(CommandType.CANCEL)
+    }
+
+    // ------------------------------------------------------------ 历史
+
+    fun refreshHistory() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _history.value = repository.listAll()
+        }
+    }
+
+    fun searchByWaybill(waybill: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val trimmed = waybill.trim()
+            _history.value = if (trimmed.isEmpty()) {
+                repository.listAll()
+            } else {
+                repository.findByWaybill(trimmed).ifEmpty { repository.search(trimmed) }
+            }
+        }
+    }
+
+    fun deleteItem(item: VideoRepository.Item) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.delete(item)
+            _history.value = repository.listAll()
+        }
+    }
+
+    fun shareIntent(item: VideoRepository.Item): Intent = repository.shareIntent(item)
+
+    fun playIntent(item: VideoRepository.Item): Intent = repository.playIntent(item)
+
+    fun videoUri(item: VideoRepository.Item): android.net.Uri = repository.playbackUri(item)
+
+    /** 立即执行过期清理 */
+    fun cleanupNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val removed = repository.cleanupExpired(
+                configStore.current.retentionDays,
+                configStore.current.protectAbnormalFromCleanup
+            )
+            _history.value = repository.listAll()
+            mainHandler.post { appendTimeline("已清理 $removed 个过期录像") }
+        }
+    }
+
+    // ------------------------------------------------------------ 设置
+
+    fun updateConfig(transform: (SessionConfig) -> SessionConfig) {
+        configStore.update(transform)
+        _uiState.value = _uiState.value.copy(stationId = configStore.current.stationId)
+    }
+
+    fun exportCommandCards(asPdf: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                if (asPdf) cardGenerator.generatePdf() else cardGenerator.generatePng()
+            }.onSuccess { file ->
+                mainHandler.post {
+                    appendTimeline("指令码卡片已导出：${file.name}")
+                    _events.tryEmit("已导出 ${file.name}")
+                }
+            }.onFailure {
+                mainHandler.post { appendTimeline("导出失败，请检查存储空间") }
+            }
+        }
+    }
+
+    fun todayFolderName(): String =
+        FileNamingHelper.dayFolderName(System.currentTimeMillis())
+
+    private fun appendTimeline(text: String) {
+        val stamp = SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date())
+        val timeline = (_uiState.value.timeline + "$stamp  $text").takeLast(30)
+        _uiState.value = _uiState.value.copy(timeline = timeline)
+    }
+
+    fun applyScanEvent(event: ScanEvent) {
+        stateMachine.onScan(event)
+    }
+
+    fun isRecorderRunning(): Boolean = recorder.isRunning
+
+    override fun onCleared() {
+        super.onCleared()
+        recorder.stop()
+        monitor.stop()
+        announcer.release()
+        overlay.release()
+    }
+}

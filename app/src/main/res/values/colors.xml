@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="boxlog_black">#FF0A0C10</color>
+    <color name="boxlog_blue">#FF1E6FFF</color>
+    <color name="boxlog_red">#FFE53935</color>
+    <color name="boxlog_amber">#FFFFB300</color>
+</resources>

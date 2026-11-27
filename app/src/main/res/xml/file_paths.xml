@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-path name="boxlog_movies" path="Movies/BoxLog/" />
+    <external-files-path name="boxlog_files" path="." />
+    <cache-path name="boxlog_cache" path="." />
+</paths>

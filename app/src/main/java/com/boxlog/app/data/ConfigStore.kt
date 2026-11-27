@@ -1,0 +1,135 @@
+package com.boxlog.app.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.boxlog.app.model.SessionConfig
+import com.boxlog.app.model.VideoResolution
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+
+private val Context.configDataStore: DataStore<Preferences> by preferencesDataStore("boxlog_config")
+
+/** 画面渲染管线的代次，用于升级时丢弃旧的手动方向/画幅设置 */
+private const val PIPELINE_VERSION = 6
+
+/**
+ * 工位配置持久化（DataStore Preferences）。
+ *
+ * 同时暴露一个内存快照 [current]，供扫码过滤 / 状态机等同步路径零延迟读取。
+ */
+class ConfigStore(private val context: Context) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val ready = CompletableDeferred<SessionConfig?>()
+
+    @Volatile
+    var current: SessionConfig = SessionConfig.DEFAULT
+        private set
+
+    val configFlow: Flow<SessionConfig> = context.configDataStore.data.map { prefs -> prefs.toConfig() }
+
+    fun bootstrap() {
+        scope.launch {
+            val loaded = runCatching {
+                context.configDataStore.edit { prefs ->
+                    val version = prefs[Keys.PIPELINE_VERSION] ?: 0
+                    if (version < PIPELINE_VERSION) {
+                        prefs[Keys.ROTATION_OVERRIDE] = -1
+                        prefs[Keys.MIRROR_FLIP] = false
+                        prefs[Keys.CAPTURE_ASPECT] = 2
+                        prefs[Keys.LETTERBOX_FIT] = false
+                        prefs[Keys.PIPELINE_VERSION] = PIPELINE_VERSION
+                    }
+                }
+                configFlow.first().normalized()
+            }.getOrNull()
+            if (loaded != null) current = loaded
+            ready.complete(loaded)
+        }
+    }
+
+    suspend fun awaitReady(): SessionConfig? = ready.await()
+
+    fun update(transform: (SessionConfig) -> SessionConfig) {
+        val next = transform(current).normalized()
+        current = next
+        scope.launch {
+            context.configDataStore.edit { prefs ->
+                prefs[Keys.STATION_ID] = next.stationId
+                prefs[Keys.TRIM_TAIL_MS] = next.trimTailMs
+                prefs[Keys.MIN_RECORD_DURATION_MS] = next.minRecordDurationMs
+                prefs[Keys.COMMAND_COOLDOWN_MS] = next.commandCooldownMs
+                prefs[Keys.APPEND_EXPIRE_MINUTES] = next.appendExpireMinutes
+                prefs[Keys.AUTO_STOP_ON_ABNORMAL] = next.autoStopOnAbnormal
+                prefs[Keys.LOOSE_WAYBILL_MODE] = next.looseWaybillMode
+                prefs[Keys.VIDEO_RESOLUTION] = next.videoResolution.name
+                prefs[Keys.RECORD_AUDIO] = next.recordAudio
+                prefs[Keys.RETENTION_DAYS] = next.retentionDays
+                prefs[Keys.PROTECT_ABNORMAL] = next.protectAbnormalFromCleanup
+                prefs[Keys.DIM_SCREEN_TIMEOUT_SEC] = next.dimScreenTimeoutSec
+                prefs[Keys.ROTATION_OVERRIDE] = next.rotationOverride
+                prefs[Keys.MIRROR_FLIP] = next.mirrorFlip
+                prefs[Keys.CAPTURE_ASPECT] = next.captureAspect
+                prefs[Keys.LETTERBOX_FIT] = next.letterboxFit
+                prefs[Keys.PIPELINE_VERSION] = PIPELINE_VERSION
+            }
+        }
+    }
+
+    private fun Preferences.toConfig(): SessionConfig {
+        val defaults = SessionConfig.DEFAULT
+        return SessionConfig(
+            stationId = this[Keys.STATION_ID] ?: defaults.stationId,
+            trimTailMs = this[Keys.TRIM_TAIL_MS] ?: defaults.trimTailMs,
+            minRecordDurationMs = this[Keys.MIN_RECORD_DURATION_MS] ?: defaults.minRecordDurationMs,
+            commandCooldownMs = this[Keys.COMMAND_COOLDOWN_MS] ?: defaults.commandCooldownMs,
+            appendExpireMinutes = this[Keys.APPEND_EXPIRE_MINUTES] ?: defaults.appendExpireMinutes,
+            autoStopOnAbnormal = this[Keys.AUTO_STOP_ON_ABNORMAL] ?: defaults.autoStopOnAbnormal,
+            looseWaybillMode = this[Keys.LOOSE_WAYBILL_MODE] ?: defaults.looseWaybillMode,
+            videoResolution = VideoResolution.fromName(this[Keys.VIDEO_RESOLUTION]),
+            recordAudio = this[Keys.RECORD_AUDIO] ?: defaults.recordAudio,
+            retentionDays = this[Keys.RETENTION_DAYS] ?: defaults.retentionDays,
+            protectAbnormalFromCleanup = this[Keys.PROTECT_ABNORMAL]
+                ?: defaults.protectAbnormalFromCleanup,
+            dimScreenTimeoutSec = this[Keys.DIM_SCREEN_TIMEOUT_SEC]
+                ?: defaults.dimScreenTimeoutSec,
+            rotationOverride = this[Keys.ROTATION_OVERRIDE] ?: defaults.rotationOverride,
+            mirrorFlip = this[Keys.MIRROR_FLIP] ?: defaults.mirrorFlip,
+            captureAspect = this[Keys.CAPTURE_ASPECT] ?: defaults.captureAspect,
+            letterboxFit = this[Keys.LETTERBOX_FIT] ?: defaults.letterboxFit
+        )
+    }
+
+    private object Keys {
+        val PIPELINE_VERSION = intPreferencesKey("render_pipeline_version")
+        val STATION_ID = stringPreferencesKey("station_id")
+        val TRIM_TAIL_MS = longPreferencesKey("trim_tail_ms")
+        val MIN_RECORD_DURATION_MS = longPreferencesKey("min_record_duration_ms")
+        val COMMAND_COOLDOWN_MS = longPreferencesKey("command_cooldown_ms")
+        val APPEND_EXPIRE_MINUTES = intPreferencesKey("append_expire_minutes")
+        val AUTO_STOP_ON_ABNORMAL = booleanPreferencesKey("auto_stop_on_abnormal")
+        val LOOSE_WAYBILL_MODE = booleanPreferencesKey("loose_waybill_mode")
+        val VIDEO_RESOLUTION = stringPreferencesKey("video_resolution")
+        val RECORD_AUDIO = booleanPreferencesKey("record_audio")
+        val RETENTION_DAYS = intPreferencesKey("retention_days")
+        val PROTECT_ABNORMAL = booleanPreferencesKey("protect_abnormal_from_cleanup")
+        val DIM_SCREEN_TIMEOUT_SEC = intPreferencesKey("dim_screen_timeout_sec")
+        val ROTATION_OVERRIDE = intPreferencesKey("rotation_override")
+        val MIRROR_FLIP = booleanPreferencesKey("mirror_flip")
+        val CAPTURE_ASPECT = intPreferencesKey("capture_aspect")
+        val LETTERBOX_FIT = booleanPreferencesKey("letterbox_fit")
+    }
+}
