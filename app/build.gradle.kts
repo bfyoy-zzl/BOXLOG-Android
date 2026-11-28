@@ -17,6 +17,21 @@ val localProperties = Properties().apply {
 }
 val githubToken: String = localProperties.getProperty("github.token", "")
 
+/**
+ * 正式发布签名：密钥库与口令放在 `keystore.properties`（已 git 忽略，绝不会进公开仓库）。
+ * 文件缺失时降级为「不签名」，保证别人 clone 下来也能跑 assembleRelease；
+ * 但**本机发版必须带上 keystore.properties 与 keystore/boxlog-release.jks**。
+ */
+val keystoreProperties = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+val releaseStoreFile = rootProject.file(
+    keystoreProperties.getProperty("storeFile", "keystore/boxlog-release.jks")
+)
+val hasReleaseSigning = releaseStoreFile.exists() &&
+    !keystoreProperties.getProperty("storePassword").isNullOrBlank()
+
 android {
     namespace = "com.boxlog.app"
     compileSdk = 36
@@ -35,9 +50,23 @@ android {
         buildConfigField("String", "GITHUB_TOKEN", "\"$githubToken\"")
     }
 
+    signingConfigs {
+        // 只在 keystore.properties 齐全时才注册，避免空口令把 release 构建打崩
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias", "boxlog")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            // 正式包走发布签名；缺配置时保持未签名（能构建，但不能装机）
+            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
