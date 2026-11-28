@@ -103,6 +103,10 @@ dependencies {
     // 指令码生成
     implementation("com.google.zxing:core:3.5.3")
 
+    // 播放器内核：Media3 ExoPlayer（比 VideoView 起播快，首秒不追帧）
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-ui:1.4.1")
+
     // 配置持久化
     implementation("androidx.datastore:datastore-preferences:1.1.2")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

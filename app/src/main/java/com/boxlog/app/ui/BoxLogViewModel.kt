@@ -21,6 +21,7 @@ import com.boxlog.app.model.RecordingSnapshot
 import com.boxlog.app.model.ScanEvent
 import com.boxlog.app.model.ScanFeedback
 import com.boxlog.app.model.SessionConfig
+import com.boxlog.app.recorder.FocusMapping
 import com.boxlog.app.recorder.VideoRecorderController
 import com.boxlog.app.recorder.WatermarkOverlay
 import com.boxlog.app.scanner.BarcodeFilterEngine
@@ -439,6 +440,32 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
         recorder.setFocusLocked(next)
         _uiState.value = _uiState.value.copy(focusLocked = next)
         appendTimeline(if (next) "已锁定对焦" else "已恢复自动对焦")
+    }
+
+    /**
+     * 预览单击对焦：先按当前的画面旋转/镜像把视口坐标换算回相机缓冲区坐标，
+     * 再下发给录制器。换算错了就会"点左边、对右边"。
+     *
+     * @return 相机是否已就绪（没开始工作时返回 false，界面也不该画对焦框）
+     */
+    fun focusAtViewPoint(
+        normX: Float,
+        normY: Float,
+        viewWidth: Int,
+        viewHeight: Int
+    ): Boolean {
+        if (viewWidth <= 0 || viewHeight <= 0) return false
+        val point = FocusMapping.mapTapToImage(
+            tapX = normX,
+            tapY = normY,
+            rotationDegrees = recorder.currentRotationDegrees(),
+            mirror = recorder.currentMirror(),
+            viewAspect = viewWidth.toFloat() / viewHeight,
+            imageAspect = recorder.uprightImageAspect()
+        )
+        // 已锁定定焦时，点击只是把锁定点挪过去，不解除锁定
+        val locked = _uiState.value.focusLocked
+        return recorder.focusAt(point.x, point.y, lockAfterFocus = locked)
     }
 
     fun stopCurrent() {

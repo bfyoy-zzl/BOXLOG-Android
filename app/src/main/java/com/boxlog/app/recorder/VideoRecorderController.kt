@@ -12,6 +12,8 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
 import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.os.Handler
@@ -19,7 +21,9 @@ import android.os.HandlerThread
 import android.util.Log
 import android.view.Display
 import android.view.Surface
+import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -40,6 +44,7 @@ import com.boxlog.app.storage.CrashLog
 import com.boxlog.app.storage.FileNamingHelper
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * 录制生命周期与切单调度。
@@ -122,6 +127,10 @@ class VideoRecorderController(
 
     /** 是否处于锁定对焦（定焦）状态 */
     @Volatile private var focusLocked: Boolean = false
+
+    /** 最近一次对焦点的缓冲区归一化坐标：定焦按钮直接复用它，不必让用户再点一次 */
+    @Volatile private var lastFocusNormX: Float = 0.5f
+    @Volatile private var lastFocusNormY: Float = 0.5f
 
     /** 相机缓冲区真实尺寸（对焦点的归一化坐标用） */
     @Volatile private var bufferWidthPx: Int = 1440
@@ -363,40 +372,125 @@ class VideoRecorderController(
     }
 
     /**
-     * 锁定对焦（定焦）。
+     * 锁定对焦（定焦）总开关。
      *
-     * 开启：以画面中心点触发一次 AF 并 `disableAutoCancel()`，镜头不再反复拉风箱；
-     * 关闭：`cancelFocusAndMetering()` 交还给连续自动对焦。
+     * 开启：用**最近一次点击的对焦点**（没点过就是画面中心）触发一次 AF，
+     * 并在合焦后把 `CONTROL_AF_MODE` 钉成 `AUTO`，让小米/高通 HAL 不再用
+     * `CONTINUOUS_VIDEO` 在手进出画面时偷偷拉风箱；
+     * 关闭：清掉 capture request 覆写并交还连续自动对焦。
      */
     fun setFocusLocked(locked: Boolean) {
         focusLocked = locked
         val cam = camera ?: return
-        runCatching {
-            if (locked) applyFocusLock(cam) else cam.cameraControl.cancelFocusAndMetering()
+        if (locked) {
+            focusAt(lastFocusNormX, lastFocusNormY, lockAfterFocus = true)
+        } else {
+            releaseFocusLock(cam)
+            diag("focus unlocked")
         }
-        diag("focus locked -> $locked")
     }
 
-    private fun applyFocusLock(cam: Camera) {
+    /**
+     * 点击画面任意位置对焦（归一化坐标 0f..1f，原点左上）。
+     *
+     * @param lockAfterFocus true = 单次对焦后锁定（定焦）；false = 3 秒后自动恢复连续对焦
+     * @return 相机已就绪并成功下发了对焦请求
+     */
+    fun focusAt(normX: Float, normY: Float, lockAfterFocus: Boolean): Boolean {
+        val cam = camera ?: return false
+        val x = normX.coerceIn(0f, 1f)
+        val y = normY.coerceIn(0f, 1f)
+        lastFocusNormX = x
+        lastFocusNormY = y
+
+        // 坐标已是「相机缓冲区归一化坐标」，SurfaceOrientedMeteringPointFactory
+        // 只做一次归一化换算，不会再叠加旋转，正好对上
         val factory = SurfaceOrientedMeteringPointFactory(
             bufferWidthPx.toFloat(),
             bufferHeightPx.toFloat()
         )
-        // 中心点：无论缓冲区是横是竖，0.5/0.5 归一化后都落在画面正中
-        val point = factory.createPoint(bufferWidthPx / 2f, bufferHeightPx / 2f)
-        cam.cameraControl.startFocusAndMetering(
-            FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
-                .disableAutoCancel()
-                .build()
-        )
+        val point = factory.createPoint(x * bufferWidthPx, y * bufferHeightPx)
+        val action = FocusMeteringAction.Builder(
+            point,
+            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+        ).apply {
+            if (lockAfterFocus) {
+                disableAutoCancel()
+            } else {
+                setAutoCancelDuration(FOCUS_AUTO_CANCEL_SEC, TimeUnit.SECONDS)
+            }
+        }.build()
+
+        return runCatching {
+            val future = cam.cameraControl.startFocusAndMetering(action)
+            if (lockAfterFocus) {
+                future.addListener(
+                    {
+                        val ok = runCatching { future.get().isFocusSuccessful }.getOrDefault(false)
+                        freezeAutoFocus(cam)
+                        diag("focus locked at (${fmt(x)}, ${fmt(y)}) success=$ok afMode=CONTROL_AF_MODE_AUTO")
+                    },
+                    ContextCompat.getMainExecutor(context)
+                )
+            } else {
+                diag("focus tap at (${fmt(x)}, ${fmt(y)}) autoCancel=${FOCUS_AUTO_CANCEL_SEC}s")
+            }
+            true
+        }.getOrElse {
+            CrashLog.record(context, "对焦", it)
+            false
+        }
     }
+
+    /**
+     * 合焦后把 AF 模式钉成 `AUTO`：重复请求里没有 AF_TRIGGER，镜头就停在当前位置，
+     * 既不会被 `CONTINUOUS_VIDEO` 反复找焦点，也不会因为物体移动而失焦。
+     */
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
+    private fun freezeAutoFocus(cam: Camera) {
+        runCatching {
+            val options = CaptureRequestOptions.Builder()
+                .setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AF_MODE,
+                    CameraMetadata.CONTROL_AF_MODE_AUTO
+                )
+                .build()
+            Camera2CameraControl.from(cam.cameraControl).setCaptureRequestOptions(options)
+        }.onFailure { CrashLog.record(context, "定焦锁定", it) }
+    }
+
+    /** 解除定焦：清掉 capture request 覆写，回落到 CameraX 的连续自动对焦 */
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
+    private fun releaseFocusLock(cam: Camera) {
+        runCatching { Camera2CameraControl.from(cam.cameraControl).clearCaptureRequestOptions() }
+            .onFailure { CrashLog.record(context, "解除定焦", it) }
+        runCatching { cam.cameraControl.cancelFocusAndMetering() }
+    }
+
+    /**
+     * 相机画面**摆正后**的宽高比（宽/高）。
+     *
+     * 屏幕点击坐标换算成相机坐标时要用它做 Center-Crop 反解：缓冲区是 4:3 横的，
+     * 摆正后就是 3:4 竖的，比例搞反会让对焦点整体偏到画面另一边。
+     */
+    fun uprightImageAspect(): Float {
+        val w = bufferWidthPx
+        val h = bufferHeightPx
+        if (w <= 0 || h <= 0) return DEFAULT_UPRIGHT_ASPECT
+        val auto = cameraTransformRotation.takeIf { it >= 0 } ?: autoRotationDegrees(w, h)
+        return if (auto % 180 == 0) w.toFloat() / h else h.toFloat() / w
+    }
+
+    private fun fmt(value: Float): String = String.format(java.util.Locale.US, "%.3f", value)
 
     private fun resetCameraControls() {
         torchRequested = false
         focusLocked = false
         val cam = camera ?: return
         runCatching { cam.cameraControl.enableTorch(false) }
-        runCatching { cam.cameraControl.cancelFocusAndMetering() }
+        // 定焦锁定会往 capture request 里塞 AF_MODE 覆写，退出时必须清掉，
+        // 否则下次开始工作时镜头仍然被钉在旧位置上
+        releaseFocusLock(cam)
     }
 
     /** 当前手动画面旋转角（0/90/180/270） */
@@ -978,7 +1072,7 @@ class VideoRecorderController(
                     if (torchRequested && bound.cameraInfo.hasFlashUnit()) {
                         bound.cameraControl.enableTorch(true)
                     }
-                    if (focusLocked) applyFocusLock(bound)
+                    if (focusLocked) focusAt(lastFocusNormX, lastFocusNormY, lockAfterFocus = true)
                 }
                 diag("camera bound hasFlashUnit=${runCatching { bound.cameraInfo.hasFlashUnit() }.getOrDefault(false)}")
 
@@ -1089,6 +1183,13 @@ class VideoRecorderController(
         private const val TAG = "BOXLOG_CAMERA"
         private const val FRAME_RATE = 30
         private const val KEY_FRAME_INTERVAL_SEC = 1
+
+        /** 普通点击对焦后多久恢复连续自动对焦（秒） */
+        private const val FOCUS_AUTO_CANCEL_SEC = 3L
+
+        /** 缓冲区尺寸未知时的兜底画面比例（3:4 竖屏） */
+        private const val DEFAULT_UPRIGHT_ASPECT = 3f / 4f
+
         const val AUDIO_SAMPLE_RATE = 44_100
         const val AUDIO_CHANNELS = 1
         private const val AUDIO_BITRATE = 128_000

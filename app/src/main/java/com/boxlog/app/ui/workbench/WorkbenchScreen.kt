@@ -53,10 +53,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -107,6 +109,8 @@ fun WorkbenchScreen(
     var manualDim by remember { mutableStateOf(false) }
     var autoDim by remember { mutableStateOf(false) }
     val dimmed = manualDim || autoDim
+    // 预览区实际像素尺寸：点击对焦要把它换算成相机缓冲区的归一化坐标
+    var previewSize by remember { mutableStateOf(IntSize.Zero) }
 
     // 扫码反馈：边框一次性闪 350ms，胶囊停留约 1.2s 后淡出
     val flashAlpha = remember { Animatable(0f) }
@@ -190,6 +194,7 @@ fun WorkbenchScreen(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
+            .onSizeChanged { previewSize = it }
             .pointerInput(Unit) {
                 detectTapGestures {
                     lastInteraction = System.currentTimeMillis()
@@ -227,6 +232,23 @@ fun WorkbenchScreen(
                     })
                 }
             }
+        )
+
+        // 点击画面任意位置对焦。
+        // 伪息屏时上层黑色遮罩会先吃掉点击（只唤醒、不对焦），这里再用 enabled 兜一层。
+        CameraFocusLayer(
+            locked = uiState.focusLocked,
+            enabled = !dimmed,
+            onTap = { normX, normY ->
+                lastInteraction = System.currentTimeMillis()
+                viewModel.focusAtViewPoint(
+                    normX = normX,
+                    normY = normY,
+                    viewWidth = previewSize.width,
+                    viewHeight = previewSize.height
+                )
+            },
+            modifier = Modifier.fillMaxSize()
         )
 
         // 扫码成功：预览四周一次性高亮边框（非侵入式，不遮挡画面内容）
