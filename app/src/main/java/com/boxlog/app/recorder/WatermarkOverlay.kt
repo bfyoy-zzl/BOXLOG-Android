@@ -82,6 +82,9 @@ class WatermarkOverlay(width: Int = 1080, height: Int = 1440) {
     /**
      * 重绘水印；内容未变化时跳过，避免每帧上传纹理。
      *
+     * 工位 / 单号 / 时间三个开关互相独立：关掉哪项就少画哪项，
+     * 余下内容自动上移，**不留空行占位**。异常标签角标不受开关影响。
+     *
      * @return true 表示位图已更新
      */
     fun render(
@@ -89,10 +92,20 @@ class WatermarkOverlay(width: Int = 1080, height: Int = 1440) {
         stationId: String,
         tags: List<String>,
         epochMs: Long,
-        timeTrusted: Boolean
+        timeTrusted: Boolean,
+        showStation: Boolean = true,
+        showWaybill: Boolean = true,
+        showTime: Boolean = true
     ): Boolean {
         val timeText = timeFormat.format(Date(epochMs)) + if (timeTrusted) "" else " *"
-        val signature = "$waybill|$stationId|$tags|$timeText"
+        val plan = WatermarkLayout.plan(
+            waybill = waybill,
+            stationId = stationId,
+            showWaybill = showWaybill,
+            showStation = showStation,
+            showTime = showTime
+        )
+        val signature = plan.signature(tags, timeText)
         if (signature == cachedSignature) return false
         cachedSignature = signature
 
@@ -102,17 +115,20 @@ class WatermarkOverlay(width: Int = 1080, height: Int = 1440) {
         val margin = width * 0.028f
         val lineGap = height * 0.050f
 
-        // 左上：单号 + 工位（没有单号时不留"待扫码"这类占位文字，避免烧进成片）
-        val code = waybill?.trim().orEmpty()
-        if (code.isNotEmpty()) {
-            canvas.drawText(code, margin, margin + lineGap, mainPaint)
-            canvas.drawText(stationId, margin, margin + lineGap * 2f, subPaint)
-        } else {
-            canvas.drawText(stationId, margin, margin + lineGap, mainPaint)
+        // 左上：按规划结果逐行画，关掉的项不会占位
+        plan.lines.forEachIndexed { index, line ->
+            canvas.drawText(
+                line.text,
+                margin,
+                margin + lineGap * (index + 1),
+                if (line.primary) mainPaint else subPaint
+            )
         }
 
         // 左下：精确到秒的时间戳
-        canvas.drawText(timeText, margin, height - margin, subPaint)
+        if (plan.showTime) {
+            canvas.drawText(timeText, margin, height - margin, subPaint)
+        }
 
         // 右上：异常标签胶囊
         if (tags.isNotEmpty()) {

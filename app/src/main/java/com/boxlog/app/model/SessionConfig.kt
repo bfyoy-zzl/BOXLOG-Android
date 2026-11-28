@@ -16,6 +16,24 @@ enum class VideoResolution(
     }
 }
 
+/** 扫码/录制反馈的提示方式 */
+enum class AudioFeedbackMode(val label: String) {
+    /** 中文语音播报（默认） */
+    VOICE("语音播报"),
+
+    /** 极速音效：短促提示音，适合连续作业、不想被语音打断 */
+    BEEP_FAST("极速音效"),
+
+    /** 静音：只保留画面反馈 */
+    MUTE("静音");
+
+    companion object {
+        /** 旧配置没有这个字段时回落到语音播报，保证向后兼容 */
+        fun fromName(name: String?): AudioFeedbackMode =
+            entries.firstOrNull { it.name == name } ?: VOICE
+    }
+}
+
 /**
  * 工位配置（DataStore Preferences 持久化）。
  *
@@ -34,14 +52,27 @@ data class SessionConfig(
     val retentionDays: Int = 30,
     val protectAbnormalFromCleanup: Boolean = true,
     val dimScreenTimeoutSec: Int = 30,
-    /** 画面方向覆盖：-1 = 自动（按 sensor 方向 + 屏幕旋转），0/90/180/270 = 手动校准 */
-    val rotationOverride: Int = -1,
+    /**
+     * 画面旋转（顺时针）：0/90/180/270。
+     *
+     * 0 = 跟随相机自动摆正；其余角度是在自动方向之上的额外旋转。
+     * 90/270 由渲染管线交换有效视口宽高做等比 Center-Crop，不会拉伸。
+     */
+    val rotationOverride: Int = 0,
     /** 水平镜像：画面左右翻转（水印文字不翻转），与旋转可自由组合 */
     val mirrorFlip: Boolean = false,
     /** 相机取景框宽高比：0 = 跟随相机，1 = 16:9，2 = 4:3（默认），3 = 1:1 */
     val captureAspect: Int = 2,
     /** 完整显示：不裁剪画面，按内容比例居中装进画布（可能留黑边） */
-    val letterboxFit: Boolean = false
+    val letterboxFit: Boolean = false,
+    /** 反馈提示方式：语音 / 极速音效 / 静音（旧配置无此字段时按语音播报） */
+    val audioFeedbackMode: AudioFeedbackMode = AudioFeedbackMode.VOICE,
+    /** 水印：工位号 */
+    val showStationWatermark: Boolean = true,
+    /** 水印：运单号 */
+    val showWaybillWatermark: Boolean = true,
+    /** 水印：时间戳 */
+    val showTimeWatermark: Boolean = true
 ) {
 
     fun normalized(): SessionConfig = copy(
@@ -52,7 +83,7 @@ data class SessionConfig(
         appendExpireMinutes = appendExpireMinutes.coerceIn(1, 240),
         retentionDays = if (retentionDays <= 0) 0 else retentionDays,
         dimScreenTimeoutSec = dimScreenTimeoutSec.coerceIn(0, 3600),
-        rotationOverride = if (rotationOverride in VALID_ROTATIONS) rotationOverride else -1,
+        rotationOverride = if (rotationOverride in VALID_ROTATIONS) rotationOverride else 0,
         // 画幅必须明确：老配置的 0（跟随相机）统一收敛到 4:3 默认值
         captureAspect = if (captureAspect in setOf(1, 2)) captureAspect else 2
     )

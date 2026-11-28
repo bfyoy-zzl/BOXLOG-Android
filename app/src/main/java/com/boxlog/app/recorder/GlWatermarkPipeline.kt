@@ -281,11 +281,15 @@ class GlWatermarkPipeline(
     }
 
     /**
-     * 手动补转。只接受 0/180：画布轴向由 CameraX 决定，不能再插入 90°。
+     * 手动画面旋转：接受 0 / 90 / 180 / 270。
+     *
+     * 90/270 会让有效视口长宽互换：`CameraFit.centerCropRect` 按旋转后的视口
+     * 计算裁剪区，`CameraMvp` 的投影范围同步交换，因此仍然只是等比 Center-Crop，
+     * 不会把画面拉扁。非法角度一律回落到 0，绝不静默改角度。
      */
     fun setManualRotation(degrees: Int) {
         val normalized = normalize(degrees)
-        val safe = if (normalized % 180 == 0) normalized else (normalized + 90) % 360
+        val safe = if (normalized % 90 == 0) normalized else 0
         if (safe == manualRotationDegrees) return
         manualRotationDegrees = safe
         geometryDirty = true

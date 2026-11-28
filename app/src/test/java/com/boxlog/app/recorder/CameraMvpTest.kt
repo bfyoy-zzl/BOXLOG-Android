@@ -72,7 +72,7 @@ class CameraMvpTest {
         val surfaces = listOf(portraitCanvas, landscapeCanvas, 1200 to 2296, 2400 to 1080)
         for (textureRotation in rotations) {
             for (surfaceRotation in rotations) {
-                for (manual in listOf(0, 180)) {
+                for (manual in listOf(0, 90, 180, 270)) {
                     for (surface in surfaces) {
                         val mvp = mvpFor(textureRotation, surfaceRotation, manual, surface)
                         val det = MatrixMath.determinant2x2(mvp)
@@ -92,7 +92,7 @@ class CameraMvpTest {
         val rotations = listOf(0, 90, 180, 270)
         for (textureRotation in rotations) {
             for (surfaceRotation in rotations) {
-                for (manual in listOf(0, 180)) {
+                for (manual in listOf(0, 90, 180, 270)) {
                     val mvp = mvpFor(textureRotation, surfaceRotation, manual, portraitCanvas)
                     val area = signedArea(mvp)
                     assertTrue(
@@ -173,5 +173,117 @@ class CameraMvpTest {
         MatrixMath.orthoM(m, 0, -540f, 540f, -720f, 720f, 0f, 1f)
         val det = MatrixMath.determinant2x2(m)
         assertTrue("正序正交投影行列式必须为正，实际 $det", det > 0f)
+    }
+
+    // ---------------------------------------------------------------- 四档手动旋转
+
+    private val manualAngles = listOf(0, 90, 180, 270)
+
+    @Test
+    fun testManualRotationEntersViewportUnchanged() {
+        // 手动角必须原样叠加到视口旋转上，不能被"收敛到 0/180"的旧逻辑吞掉
+        for (manual in manualAngles) {
+            val viewport = CameraFit.viewportRotation(
+                textureRotationDegrees = 270,
+                surfaceRotationDegrees = 0,
+                manualRotationDegrees = manual
+            )
+            assertEquals("manual=$manual 的视口角不对", (270 + manual) % 360, viewport)
+        }
+    }
+
+    @Test
+    fun testManualRotationCropAspectMatchesCanvasForAllAngles() {
+        // 不拉伸的充要条件：按视口旋转后的裁剪区宽高比 == 目标画布宽高比
+        val canvas = portraitCanvas
+        for (manual in manualAngles) {
+            val viewport = CameraFit.viewportRotation(270, 0, manual)
+            val crop = CameraFit.centerCropRect(1600, 1200, canvas.first, canvas.second, viewport)
+            val rotated = viewport % 180 != 0
+            val cropW = if (rotated) crop.height else crop.width
+            val cropH = if (rotated) crop.width else crop.height
+            assertEquals(
+                "manual=$manual viewport=$viewport 裁剪区与画布比例不一致 → 拉伸",
+                canvas.first.toFloat() / canvas.second.toFloat(),
+                cropW / cropH,
+                0.003f
+            )
+            assertTrue("裁剪区越界：$crop", crop.left >= -0.01f && crop.top >= -0.01f)
+            assertTrue(
+                "裁剪区越界：$crop",
+                crop.right <= 1600.01f && crop.bottom <= 1200.01f
+            )
+        }
+    }
+
+    @Test
+    fun testQuarterTurnCropsWhileHalfTurnKeepsFullFrame() {
+        // 90/270：画面转成横的，要铺满竖屏画布只能裁两侧 —— 这是"真的转了"的证据。
+        // 0/180：转完仍是 3:4，满幅不裁。
+        val canvas = portraitCanvas
+        for (manual in listOf(0, 180)) {
+            val viewport = CameraFit.viewportRotation(270, 0, manual)
+            val crop = CameraFit.centerCropRect(1600, 1200, canvas.first, canvas.second, viewport)
+            assertTrue("manual=$manual 不该裁切：$crop", CameraFit.isFullCrop(crop, 1600, 1200))
+        }
+        for (manual in listOf(90, 270)) {
+            val viewport = CameraFit.viewportRotation(270, 0, manual)
+            val crop = CameraFit.centerCropRect(1600, 1200, canvas.first, canvas.second, viewport)
+            val area = crop.width * crop.height
+            assertTrue(
+                "manual=$manual 应该裁掉一部分（否则说明角度没生效）：$crop",
+                area < 1600f * 1200f - 1f
+            )
+            // 裁剪只能是"收窄"，不能超出缓冲区
+            assertTrue("裁剪不应放大：$crop", crop.width <= 1600.01f && crop.height <= 1200.01f)
+        }
+    }
+
+    @Test
+    fun testManualRotationFillsCanvasWithoutMirrorForAllAngles() {
+        // 裁剪是靠"投影范围小于缓冲区"实现的：四边形在 NDC 上会按比例溢出屏幕，
+        // 溢出比例必须精确等于 缓冲区/裁剪区，才说明既没留黑边也没被拉伸。
+        val (bw, bh) = buffer
+        for (manual in manualAngles) {
+            val viewport = CameraFit.viewportRotation(270, 0, manual)
+            val crop = CameraFit.centerCropRect(bw, bh, portraitCanvas.first, portraitCanvas.second, viewport)
+            val cropW = if (viewport % 180 != 0) crop.height else crop.width
+            val cropH = if (viewport % 180 != 0) crop.width else crop.height
+            val expectedArea = 4f * (bw / cropW) * (bh / cropH)
+
+            val mvp = mvpFor(textureRotation = 270, surfaceRotation = 0, manual = manual, surface = portraitCanvas)
+            assertEquals(
+                "manual=$manual 的缩放比例与裁剪区不一致",
+                expectedArea,
+                signedArea(mvp),
+                0.01f
+            )
+            assertTrue(
+                "manual=$manual 画面没盖满屏幕（会露黑边），面积=${signedArea(mvp)}",
+                signedArea(mvp) >= 4f - 0.01f
+            )
+            assertTrue(
+                "manual=$manual 引入了镜像，det=${MatrixMath.determinant2x2(mvp)}",
+                MatrixMath.determinant2x2(mvp) > 0f
+            )
+        }
+    }
+
+    @Test
+    fun testLandscapeCanvasWithQuarterTurnHasNoStretch() {
+        // 横屏工位：1920x1080 画布 + 90° 手动旋转，同样只能等比裁剪
+        for (manual in manualAngles) {
+            val viewport = CameraFit.viewportRotation(270, 90, manual)
+            val crop = CameraFit.centerCropRect(1600, 1200, landscapeCanvas.first, landscapeCanvas.second, viewport)
+            val rotated = viewport % 180 != 0
+            val cropW = if (rotated) crop.height else crop.width
+            val cropH = if (rotated) crop.width else crop.height
+            assertEquals(
+                "manual=$manual surfaceRotation=90 裁剪比例与画布不一致",
+                landscapeCanvas.first.toFloat() / landscapeCanvas.second.toFloat(),
+                cropW / cropH,
+                0.003f
+            )
+        }
     }
 }

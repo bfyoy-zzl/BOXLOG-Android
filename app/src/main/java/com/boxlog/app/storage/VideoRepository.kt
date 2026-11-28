@@ -68,6 +68,18 @@ class VideoRepository(
         return listAll().filter { it.record.waybill.equals(normalized, ignoreCase = true) }
     }
 
+    /**
+     * 今日统计：当日目录下的视频总数 与 带异常标签的数量。
+     *
+     * 只扫当天目录 + 读同名 json，不解析视频，工作台每秒刷新也不会有负担。
+     */
+    fun todayStats(nowMs: Long = System.currentTimeMillis()): Pair<Int, Int> =
+        TodayStats.compute(
+            rootDir = rootDir,
+            todayKey = FileNamingHelper.dayFolderName(nowMs),
+            bookmarkStore = bookmarkStore
+        )
+
     fun delete(item: Item): Boolean {
         val videoRemoved = runCatching {
             !item.videoFile.exists() || item.videoFile.delete()

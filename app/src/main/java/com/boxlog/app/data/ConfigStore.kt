@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.boxlog.app.model.AudioFeedbackMode
 import com.boxlog.app.model.SessionConfig
 import com.boxlog.app.model.VideoResolution
 import kotlinx.coroutines.CompletableDeferred
@@ -27,8 +28,10 @@ private val Context.configDataStore: DataStore<Preferences> by preferencesDataSt
  *
  * 7：修正正交投影 bottom/top 写反导致的整幅画面垂直镜像，
  * 升级时把手动补转与镜像复位，避免旧的补偿值把已摆正的画面再翻反。
+ * 8：画面旋转语义改为「0 = 自动、0/90/180/270 手动」，不再有 -1，
+ * 升级时把 -1 与历史补偿角度统一复位为 0，避免旧值把新语义解释歪。
  */
-private const val PIPELINE_VERSION = 7
+private const val PIPELINE_VERSION = 8
 
 /**
  * 工位配置持久化（DataStore Preferences）。
@@ -52,7 +55,7 @@ class ConfigStore(private val context: Context) {
                 context.configDataStore.edit { prefs ->
                     val version = prefs[Keys.PIPELINE_VERSION] ?: 0
                     if (version < PIPELINE_VERSION) {
-                        prefs[Keys.ROTATION_OVERRIDE] = -1
+                        prefs[Keys.ROTATION_OVERRIDE] = 0
                         prefs[Keys.MIRROR_FLIP] = false
                         prefs[Keys.CAPTURE_ASPECT] = 2
                         prefs[Keys.LETTERBOX_FIT] = false
@@ -89,6 +92,10 @@ class ConfigStore(private val context: Context) {
                 prefs[Keys.MIRROR_FLIP] = next.mirrorFlip
                 prefs[Keys.CAPTURE_ASPECT] = next.captureAspect
                 prefs[Keys.LETTERBOX_FIT] = next.letterboxFit
+                prefs[Keys.AUDIO_FEEDBACK_MODE] = next.audioFeedbackMode.name
+                prefs[Keys.SHOW_STATION_WATERMARK] = next.showStationWatermark
+                prefs[Keys.SHOW_WAYBILL_WATERMARK] = next.showWaybillWatermark
+                prefs[Keys.SHOW_TIME_WATERMARK] = next.showTimeWatermark
                 prefs[Keys.PIPELINE_VERSION] = PIPELINE_VERSION
             }
         }
@@ -114,7 +121,14 @@ class ConfigStore(private val context: Context) {
             rotationOverride = this[Keys.ROTATION_OVERRIDE] ?: defaults.rotationOverride,
             mirrorFlip = this[Keys.MIRROR_FLIP] ?: defaults.mirrorFlip,
             captureAspect = this[Keys.CAPTURE_ASPECT] ?: defaults.captureAspect,
-            letterboxFit = this[Keys.LETTERBOX_FIT] ?: defaults.letterboxFit
+            letterboxFit = this[Keys.LETTERBOX_FIT] ?: defaults.letterboxFit,
+            audioFeedbackMode = AudioFeedbackMode.fromName(this[Keys.AUDIO_FEEDBACK_MODE]),
+            showStationWatermark = this[Keys.SHOW_STATION_WATERMARK]
+                ?: defaults.showStationWatermark,
+            showWaybillWatermark = this[Keys.SHOW_WAYBILL_WATERMARK]
+                ?: defaults.showWaybillWatermark,
+            showTimeWatermark = this[Keys.SHOW_TIME_WATERMARK]
+                ?: defaults.showTimeWatermark
         )
     }
 
@@ -136,5 +150,9 @@ class ConfigStore(private val context: Context) {
         val MIRROR_FLIP = booleanPreferencesKey("mirror_flip")
         val CAPTURE_ASPECT = intPreferencesKey("capture_aspect")
         val LETTERBOX_FIT = booleanPreferencesKey("letterbox_fit")
+        val AUDIO_FEEDBACK_MODE = stringPreferencesKey("audio_feedback_mode")
+        val SHOW_STATION_WATERMARK = booleanPreferencesKey("show_station_watermark")
+        val SHOW_WAYBILL_WATERMARK = booleanPreferencesKey("show_waybill_watermark")
+        val SHOW_TIME_WATERMARK = booleanPreferencesKey("show_time_watermark")
     }
 }

@@ -1,5 +1,6 @@
 package com.boxlog.app.scanner
 
+import android.os.SystemClock
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -15,9 +16,14 @@ import com.google.mlkit.vision.common.InputImage
  *
  * 码制白名单在 SDK 侧硬限定为 CODE_128 / CODE_39 / QR_CODE，零售商品条码
  * （EAN_13 / EAN_8 / UPC_A / UPC_E / ITF）根本无法被识别，从源头杜绝误切单。
+ *
+ * 出帧节流交给 [ScanThrottle]：默认 150ms 才送一帧去识别，长时工作不烫手；
+ * 同码 800ms 防抖仍然保留，避免一帧里多个相同条码被重复上报。
  */
 class MlKitScanAnalyzer(
     private val filter: BarcodeFilterEngine,
+    private val throttle: ScanThrottle = ScanThrottle(),
+    private val elapsedRealtime: () -> Long = { SystemClock.elapsedRealtime() },
     private val onEvent: (ScanEvent) -> Unit
 ) : ImageAnalysis.Analyzer {
 
@@ -36,6 +42,11 @@ class MlKitScanAnalyzer(
 
     @ExperimentalGetImage
     override fun analyze(image: ImageProxy) {
+        // 未到节流间隔：立刻释放这一帧。不 close 会把 ImageAnalysis 的缓冲区占死。
+        if (!throttle.shouldAnalyze(elapsedRealtime())) {
+            image.close()
+            return
+        }
         val mediaImage = image.image
         if (mediaImage == null) {
             image.close()

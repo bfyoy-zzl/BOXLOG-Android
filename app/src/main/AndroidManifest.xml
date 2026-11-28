@@ -37,7 +37,7 @@
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="true"
-            android:screenOrientation="fullSensor"
+            android:screenOrientation="portrait"
             android:theme="@style/Theme.BoxLog"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

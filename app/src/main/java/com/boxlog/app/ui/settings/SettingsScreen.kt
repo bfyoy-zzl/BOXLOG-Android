@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.boxlog.app.model.AudioFeedbackMode
 import com.boxlog.app.model.SessionConfig
 import com.boxlog.app.model.VideoResolution
 import com.boxlog.app.ui.BoxLogViewModel
@@ -49,7 +50,6 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val config by viewModel.config.collectAsStateWithLifecycle()
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var stationDraft by remember(config.stationId) { mutableStateOf(config.stationId) }
 
@@ -168,45 +168,6 @@ fun SettingsScreen(
                 }
             }
             Spacer(Modifier.height(12.dp))
-            Text("画面方向", color = TextPrimary, fontSize = 14.sp)
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "当前 ${uiState.rotationDegrees}°",
-                    color = TextSecondary,
-                    fontSize = 12.sp
-                )
-                OutlinedButton(onClick = { viewModel.rotateCamera() }) {
-                    Text("翻转 180°")
-                }
-                TextButton(onClick = { viewModel.resetOrientation() }) {
-                    Text("恢复自动")
-                }
-            }
-            Text(
-                "画面上下颠倒时旋转 180°；左右反向时开启镜像。",
-                color = TextSecondary,
-                fontSize = 11.sp
-            )
-            Spacer(Modifier.height(10.dp))
-            Text("左右镜像", color = TextPrimary, fontSize = 14.sp)
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(false to "关", true to "开").forEach { (mirrored, label) ->
-                    FilterChip(
-                        selected = config.mirrorFlip == mirrored,
-                        onClick = {
-                            viewModel.updateConfig { c -> c.copy(mirrorFlip = mirrored) }
-                        },
-                        label = { Text(label) }
-                    )
-                }
-            }
-            Spacer(Modifier.height(12.dp))
             Text("录制画幅", color = TextPrimary, fontSize = 14.sp)
             Spacer(Modifier.height(8.dp))
             Row(
@@ -260,6 +221,102 @@ fun SettingsScreen(
                     Toast.makeText(context, "正在清理过期录像…", Toast.LENGTH_SHORT).show()
                 }
             ) { Text("立即清理过期录像") }
+        }
+
+        Text("画面设置", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        SectionCard {
+            Text(
+                "画面旋转",
+                color = TextPrimary,
+                fontSize = 14.sp
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "只旋转画面本身，App 界面固定竖屏；90°/270° 自动按等比裁剪铺满，不会拉伸。",
+                color = TextSecondary,
+                fontSize = 11.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(0, 90, 180, 270).forEach { degrees ->
+                    FilterChip(
+                        selected = config.rotationOverride == degrees,
+                        onClick = {
+                            viewModel.setViewRotation(degrees)
+                        },
+                        label = { Text("$degrees°") }
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            SwitchRow(
+                title = "左右镜像",
+                subtitle = "画面左右翻转，水印文字保持正向",
+                checked = config.mirrorFlip
+            ) { checked ->
+                viewModel.setMirrorEnabled(checked)
+            }
+            TextButton(onClick = { viewModel.resetOrientation() }) {
+                Text("恢复默认（0° / 不镜像）")
+            }
+        }
+
+        Text("水印内容", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        SectionCard {
+            Text(
+                "分项开关，关掉哪项就不画哪项（不留空行）；异常标签角标始终显示，修改后立即生效。",
+                color = TextSecondary,
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            SwitchRow(
+                title = "工位水印",
+                subtitle = "成片左上角显示工位号",
+                checked = config.showStationWatermark
+            ) { checked ->
+                viewModel.updateConfig { c -> c.copy(showStationWatermark = checked) }
+            }
+            SwitchRow(
+                title = "单号水印",
+                subtitle = "成片左上角显示运单号",
+                checked = config.showWaybillWatermark
+            ) { checked ->
+                viewModel.updateConfig { c -> c.copy(showWaybillWatermark = checked) }
+            }
+            SwitchRow(
+                title = "时间水印",
+                subtitle = "成片左下角显示精确到秒的时间戳",
+                checked = config.showTimeWatermark
+            ) { checked ->
+                viewModel.updateConfig { c -> c.copy(showTimeWatermark = checked) }
+            }
+        }
+
+        Text("提示方式", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        SectionCard {
+            Text(
+                "语音播报适合单人作业；极速音效用短提示音，连续扫件时不拖节奏。",
+                color = TextSecondary,
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AudioFeedbackMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = config.audioFeedbackMode == mode,
+                        onClick = {
+                            viewModel.updateConfig { c -> c.copy(audioFeedbackMode = mode) }
+                        },
+                        label = { Text(mode.label) }
+                    )
+                }
+            }
         }
 
         Text("指令码中心", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)

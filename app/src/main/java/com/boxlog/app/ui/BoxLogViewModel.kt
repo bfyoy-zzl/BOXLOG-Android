@@ -19,6 +19,7 @@ import com.boxlog.app.model.CommandType
 import com.boxlog.app.model.RecordingRecord
 import com.boxlog.app.model.RecordingSnapshot
 import com.boxlog.app.model.ScanEvent
+import com.boxlog.app.model.ScanFeedback
 import com.boxlog.app.model.SessionConfig
 import com.boxlog.app.recorder.VideoRecorderController
 import com.boxlog.app.recorder.WatermarkOverlay
@@ -42,6 +43,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -56,9 +58,22 @@ data class WorkbenchUiState(
     val stationId: String = "工位01",
     val storageBytes: Long = 0L,
     val batteryPercent: Int = -1,
-    val rotationDegrees: Int = 90,
+    /** 当前手动画面旋转角：0/90/180/270（0 = 跟随自动摆正） */
+    val rotationDegrees: Int = 0,
     /** 画面是否处于水平镜像状态 */
     val mirrorEnabled: Boolean = false,
+    /** 补光灯是否开启 */
+    val torchOn: Boolean = false,
+    /** 设备是否有闪光灯（没有就把按钮置灰） */
+    val torchAvailable: Boolean = false,
+    /** 是否锁定对焦 */
+    val focusLocked: Boolean = false,
+    /** 今日已录单数 */
+    val todayCount: Int = 0,
+    /** 今日异常单数 */
+    val todayAbnormal: Int = 0,
+    /** 最近一次扫码的视觉反馈（驱动边框闪烁与大号胶囊） */
+    val scanFeedback: ScanFeedback? = null,
     val timeline: List<String> = emptyList()
 )
 
@@ -112,8 +127,7 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
                 _events.tryEmit("已保存 ${record.waybill}")
                 refreshHistory()
             }
-        },
-        onError = { message -> mainHandler.post { appendTimeline(message) } },
+        },        onError = { message -> mainHandler.post { appendTimeline(message) } },
         onPipelineFailed = { message ->
             // 管线级失败：录制已经不可能继续，必须把界面拉回空闲，
             // 否则按钮卡在「暂停工作」、画面全黑，用户以为还在录。
@@ -188,6 +202,10 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
         recorder.watermarkTimeTrusted = ntp.synced
         ticker()
         refreshHistory()
+        // 提示方式跟随配置实时切换（语音 / 极速音效 / 静音），无需重启
+        viewModelScope.launch {
+            config.collect { announcer.setMode(it.audioFeedbackMode) }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val loaded = configStore.awaitReady() ?: return@launch
             runCatching {
@@ -217,16 +235,20 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
                     val battery = monitor.batteryPercent()
                     val rotation = recorder.currentRotationDegrees()
                     val mirror = recorder.currentMirror()
+                    // 相机是异步绑定的，isTorchAvailable 必须持续刷新，否则补光按钮永远灰着
+                    val torchAvailable = recorder.isTorchAvailable()
                     if (available != _uiState.value.storageBytes ||
                         battery != _uiState.value.batteryPercent ||
                         rotation != _uiState.value.rotationDegrees ||
-                        mirror != _uiState.value.mirrorEnabled
+                        mirror != _uiState.value.mirrorEnabled ||
+                        torchAvailable != _uiState.value.torchAvailable
                     ) {
                         _uiState.value = _uiState.value.copy(
                             storageBytes = available,
                             batteryPercent = battery,
                             rotationDegrees = rotation,
-                            mirrorEnabled = mirror
+                            mirrorEnabled = mirror,
+                            torchAvailable = torchAvailable
                         )
                     }
                 }
@@ -263,13 +285,12 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
             // 相机 / 编码器 / 权限相关的失败一律就地拦下，绝不把主线程带走
             val started = runCatching {
                 val analyzer = MlKitScanAnalyzer(filter) { event ->
-                    mainHandler.post { stateMachine.onScan(event) }
+                    mainHandler.post { handleScan(event) }
                 }
                 recorder.start(
                     lifecycleOwner = lifecycleOwner,
                     displaySurfaceProvider = surfaceProvider,
-                    analyzer = analyzer,
-                    rotationDegrees = configStore.current.rotationOverride
+                    analyzer = analyzer
                 )
                 monitor.start { interrupt ->
                     mainHandler.post {
@@ -294,7 +315,8 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.value = _uiState.value.copy(
             stationId = configStore.current.stationId,
             rotationDegrees = recorder.currentRotationDegrees(),
-            mirrorEnabled = recorder.currentMirror()
+            mirrorEnabled = recorder.currentMirror(),
+            torchAvailable = recorder.isTorchAvailable()
         )
         return true
     }
@@ -303,6 +325,8 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
         stateMachine.pauseWork()
         recorder.stop()
         monitor.stop()
+        // 暂停后灯必须灭、定焦解除，否则镜头会一直烤着并被锁在近处
+        _uiState.value = _uiState.value.copy(torchOn = false, focusLocked = false)
         refreshHistory()
     }
 
@@ -336,37 +360,57 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // ------------------------------------------------------------ 画面与镜头
+
     /**
-     * 手动旋转镜头：每次 +180°。
+     * 设置画面旋转（0/90/180/270）。
      *
-     * 只翻 180 而不是 90：画布是按相机真实缓冲区建立的，转 90° 会让画面轴与画布轴错开，
-     * 成片立刻被拉变形。上下颠倒只需要 180°，左右反了用镜像。
+     * 90/270 会由渲染管线交换有效视口宽高做等比 Center-Crop，录制中切换也立即生效。
      */
-    fun rotateCamera() {
-        val next = (recorder.currentRotationDegrees() + 180) % 360
-        recorder.applyRotationNow(next)
-        configStore.update { it.copy(rotationOverride = next) }
-        _uiState.value = _uiState.value.copy(rotationDegrees = next)
-        appendTimeline("画面旋转至 ${next}°")
+    fun setViewRotation(degrees: Int) {
+        val normalized = ((degrees % 360) + 360) % 360
+        val safe = if (normalized % 90 == 0) normalized else 0
+        recorder.applyRotationNow(safe)
+        configStore.update { it.copy(rotationOverride = safe) }
+        _uiState.value = _uiState.value.copy(rotationDegrees = safe)
+        appendTimeline("画面旋转至 ${safe}°")
     }
 
     /** 水平镜像开关：左右翻转画面（水印文字不翻转） */
-    fun toggleMirror() {
-        val next = !recorder.currentMirror()
-        recorder.applyMirrorNow(next)
-        configStore.update { it.copy(mirrorFlip = next) }
-        _uiState.value = _uiState.value.copy(mirrorEnabled = next)
-        appendTimeline(if (next) "画面已左右镜像" else "已取消镜像")
+    fun setMirrorEnabled(enabled: Boolean) {
+        recorder.applyMirrorNow(enabled)
+        configStore.update { it.copy(mirrorFlip = enabled) }
+        _uiState.value = _uiState.value.copy(mirrorEnabled = enabled)
+        appendTimeline(if (enabled) "画面已左右镜像" else "已取消镜像")
     }
 
-    /** 恢复自动方向 + 取消镜像：一键回到默认取景 */
+    /** 恢复默认取景：0° + 不镜像 */
     fun resetOrientation() {
-        // 先落配置再置 pending：否则 GL 线程可能在两次调用之间用旧配置把 pending 清掉
-        configStore.update { it.copy(rotationOverride = -1, mirrorFlip = false) }
+        configStore.update { it.copy(rotationOverride = 0, mirrorFlip = false) }
         recorder.applyMirrorNow(false)
         recorder.resetRotationToAuto()
-        _uiState.value = _uiState.value.copy(mirrorEnabled = false)
-        appendTimeline("已恢复自动取景方向")
+        _uiState.value = _uiState.value.copy(rotationDegrees = 0, mirrorEnabled = false)
+        appendTimeline("已恢复默认取景方向")
+    }
+
+    /** 补光灯开关（无闪光灯设备直接忽略） */
+    fun toggleTorch() {
+        if (!recorder.isTorchAvailable()) {
+            appendTimeline("当前设备没有可用闪光灯")
+            return
+        }
+        val next = !_uiState.value.torchOn
+        recorder.setTorchEnabled(next)
+        _uiState.value = _uiState.value.copy(torchOn = next)
+        appendTimeline(if (next) "补光灯已开启" else "补光灯已关闭")
+    }
+
+    /** 锁定对焦（定焦）：避免镜头在包裹与桌面之间反复拉风箱 */
+    fun toggleFocusLock() {
+        val next = !_uiState.value.focusLocked
+        recorder.setFocusLocked(next)
+        _uiState.value = _uiState.value.copy(focusLocked = next)
+        appendTimeline(if (next) "已锁定对焦" else "已恢复自动对焦")
     }
 
     fun stopCurrent() {
@@ -379,9 +423,29 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
 
     // ------------------------------------------------------------ 历史
 
+    // ------------------------------------------------------------ 历史与统计
+
     fun refreshHistory() {
         viewModelScope.launch(Dispatchers.IO) {
             _history.value = repository.listAll()
+            refreshTodayStatsBlocking()
+        }
+    }
+
+    /** 今日已录 / 异常计数（工作台顶部与每次保存后刷新） */
+    fun refreshTodayStats() {
+        viewModelScope.launch(Dispatchers.IO) { refreshTodayStatsBlocking() }
+    }
+
+    private suspend fun refreshTodayStatsBlocking() {
+        val stats = runCatching { repository.todayStats() }.getOrDefault(0 to 0)
+        withContext(Dispatchers.Main) {
+            if (stats != (_uiState.value.todayCount to _uiState.value.todayAbnormal)) {
+                _uiState.value = _uiState.value.copy(
+                    todayCount = stats.first,
+                    todayAbnormal = stats.second
+                )
+            }
         }
     }
 
@@ -400,6 +464,7 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             repository.delete(item)
             _history.value = repository.listAll()
+            refreshTodayStatsBlocking()
         }
     }
 
@@ -417,6 +482,7 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
                 configStore.current.protectAbnormalFromCleanup
             )
             _history.value = repository.listAll()
+            refreshTodayStatsBlocking()
             mainHandler.post { appendTimeline("已清理 $removed 个过期录像") }
         }
     }
@@ -452,9 +518,30 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.value = _uiState.value.copy(timeline = timeline)
     }
 
-    fun applyScanEvent(event: ScanEvent) {
+    /** 扫码统一入口：先出视觉反馈，再交给状态机 */
+    fun handleScan(event: ScanEvent) {
+        feedbackFor(event)?.let { feedback ->
+            _uiState.value = _uiState.value.copy(scanFeedback = feedback)
+        }
         stateMachine.onScan(event)
     }
+
+    fun applyScanEvent(event: ScanEvent) = handleScan(event)
+
+    /**
+     * 反馈只描述"扫到了什么"，是否真的生效由状态机决定。
+     *
+     * 因此反馈文案在派发**之前**按当前状态推导：已录同一单号不提示、
+     * 开录保护期内的停止码提示"已忽略"，避免界面与实际动作对不上。
+     */
+    private fun feedbackFor(event: ScanEvent): ScanFeedback? = ScanFeedback.from(
+        event = event,
+        state = stateMachine.state,
+        currentWaybill = stateMachine.currentWaybill,
+        elapsedMs = stateMachine.currentElapsedMs(),
+        minRecordDurationMs = configStore.current.minRecordDurationMs,
+        nowMs = System.currentTimeMillis()
+    )
 
     fun isRecorderRunning(): Boolean = recorder.isRunning
 

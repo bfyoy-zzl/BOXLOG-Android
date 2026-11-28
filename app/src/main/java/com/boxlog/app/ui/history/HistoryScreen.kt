@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
@@ -228,8 +229,24 @@ private fun HistoryCard(
             IconButton(onClick = onPlay) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = "播放", tint = TechBlue)
             }
-            IconButton(onClick = onShare) {
-                Icon(Icons.Filled.Share, contentDescription = "分享", tint = TextSecondary)
+            if (item.hasAbnormal) {
+                // 异常视频把「一键分享」做成显眼按钮：值班交接时通常第一时间就要发出去
+                IconButton(
+                    onClick = onShare,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(TechBlue.copy(alpha = 0.20f))
+                ) {
+                    Icon(
+                        Icons.Filled.Share,
+                        contentDescription = "一键分享异常录像",
+                        tint = TechBlue
+                    )
+                }
+            } else {
+                IconButton(onClick = onShare) {
+                    Icon(Icons.Filled.Share, contentDescription = "分享", tint = TextSecondary)
+                }
             }
             IconButton(onClick = onDelete) {
                 Icon(Icons.Filled.Delete, contentDescription = "删除", tint = RecordRed)

@@ -20,9 +20,12 @@ import android.view.Display
 import android.view.Surface
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -79,7 +82,7 @@ class VideoRecorderController(
 
     @Volatile private var audioPtsAnchorUs: Long = -1L
 
-    /** 当前手动补转角（0/180）；自动方向由纹理矩阵负责 */
+    /** 当前手动画面旋转角（0/90/180/270）；0 = 跟随自动摆正 */
     @Volatile private var appliedRotation: Int = 0
 
     /** 当前实际生效的水平镜像 */
@@ -108,8 +111,18 @@ class VideoRecorderController(
     /** 扫码分析流实际分辨率，用于日志比对 */
     @Volatile private var analysisSize: String = ""
 
-    /** 启动时请求的旋转角：-1 = 自动（等真实缓冲区尺寸再判定） */
-    @Volatile private var requestedRotation: Int = -1
+    /** 当前绑定的相机；补光灯 / 手动对焦都要通过它下发 */
+    @Volatile private var camera: Camera? = null
+
+    /** 用户期望的补光灯状态：相机尚未绑定时先记下，绑定后自动补发 */
+    @Volatile private var torchRequested: Boolean = false
+
+    /** 是否处于锁定对焦（定焦）状态 */
+    @Volatile private var focusLocked: Boolean = false
+
+    /** 相机缓冲区真实尺寸（对焦点的归一化坐标用） */
+    @Volatile private var bufferWidthPx: Int = 1440
+    @Volatile private var bufferHeightPx: Int = 1080
 
     /** 屏幕预览的 Surface 提供者（GL 初始化后才用得上） */
     private var displaySurfaceProvider: () -> Surface? = { null }
@@ -157,12 +170,10 @@ class VideoRecorderController(
     fun start(
         lifecycleOwner: LifecycleOwner,
         displaySurfaceProvider: () -> Surface?,
-        analyzer: ImageAnalysis.Analyzer,
-        rotationDegrees: Int
+        analyzer: ImageAnalysis.Analyzer
     ) {
         if (running) return
         this.displaySurfaceProvider = displaySurfaceProvider
-        requestedRotation = rotationDegrees
         cameraTransformRotation = -1
         cameraTransformCrop = null
         cameraHasTransform = true
@@ -177,7 +188,7 @@ class VideoRecorderController(
         // 编码器不能在这里建：画布尺寸必须等相机给出**真实缓冲区尺寸**后才能定，
         // 提前用"设置里选的比例"建画布正是历史上画面被拉伸的根源。
         runCatching { File(context.filesDir, "camera_pipeline.log").writeText("") }
-        diag("start requestedRotation=$rotationDegrees displayRotation=${displayRotationDegrees()}")
+        diag("start displayRotation=${displayRotationDegrees()} manual=${configProvider().rotationOverride}")
         running = true
         startCamera(lifecycleOwner, analyzer)
     }
@@ -189,6 +200,8 @@ class VideoRecorderController(
      * SurfaceTexture 的缓冲区尺寸）→ 最后才 provideSurface 给相机。
      */
     private fun startEncoderAndGl(bufferWidth: Int, bufferHeight: Int) {
+        bufferWidthPx = bufferWidth
+        bufferHeightPx = bufferHeight
         val config = configProvider().normalized()
         val rotation = resolveRotation(bufferWidth, bufferHeight)
         val (canvasW, canvasH) = EncoderCanvas.canvasFor(
@@ -256,26 +269,21 @@ class VideoRecorderController(
     }
 
     /**
-     * 启动时的方向判定。
+     * 画布方向只由**相机自动方向**决定。
      *
-     * 先算出与缓冲区同轴的自动角度，再用它把用户的手动值收敛过去：
-     * 手动值只允许在同一奇偶性内变化（±180），否则画布会变成横的、画面被掰歪。
+     * 用户的"画面旋转"是叠加在自动方向之上的显示旋转（在固定画布内完成），
+     * 绝不能参与画布尺寸计算 —— 否则选 90° 时画布会被建成横的，画面立刻变形。
      */
-    private fun resolveRotation(bufferWidth: Int, bufferHeight: Int): Int {
-        // CameraX 的 TransformationInfo 已经包含目标方向、缓冲区和屏幕方向，
-        // 比单看 SENSOR_ORIENTATION 更可靠；拿不到时才回退到传感器推算。
-        val auto = cameraTransformRotation.takeIf { it >= 0 }
+    private fun resolveRotation(bufferWidth: Int, bufferHeight: Int): Int =
+        cameraTransformRotation.takeIf { it >= 0 }
             ?: autoRotationDegrees(bufferWidth, bufferHeight)
-        val override = requestedRotation
-        if (override < 0) return auto
-        return EncoderCanvas.snapToParity(override, EncoderCanvas.rotationParity(auto))
-    }
 
-    /** 手动补转只允许 0/180；真正的自动方向由纹理矩阵和 TransformationInfo 处理。 */
+    /**
+     * 手动画面旋转。合法值只有 0/90/180/270，其余（含旧配置的 -1）一律按 0 处理。
+     */
     private fun manualRotationFor(override: Int): Int {
-        if (override < 0) return 0
         val normalized = ((override % 360) + 360) % 360
-        return if (normalized % 180 == 0) normalized else (normalized + 90) % 360
+        return if (normalized % 90 == 0) normalized else 0
     }
 
     /** 单帧渲染：异常只上报一次并落盘，绝不让 GL 线程崩溃 */
@@ -330,16 +338,75 @@ class VideoRecorderController(
         glHandler.post { glPipeline.updateDisplaySize(width, height) }
     }
 
-    /** 当前画面旋转角（顺时针） */
+    // ------------------------------------------------------------ 补光 / 定焦
+
+    /** 设备是否有可用的闪光灯（没有就置灰按钮，而不是点了没反应） */
+    fun isTorchAvailable(): Boolean =
+        runCatching { camera?.cameraInfo?.hasFlashUnit() == true }.getOrDefault(false)
+
+    fun isTorchEnabled(): Boolean = torchRequested
+
+    fun isFocusLocked(): Boolean = focusLocked
+
+    /**
+     * 补光灯开关。相机尚未绑定时先记下意图，绑定后自动补发，
+     * 避免"先点补光、再开始工作"时灯不亮。
+     */
+    fun setTorchEnabled(enabled: Boolean) {
+        torchRequested = enabled
+        val cam = camera ?: return
+        if (!isTorchAvailable()) return
+        runCatching { cam.cameraControl.enableTorch(enabled) }
+        diag("torch -> $enabled")
+    }
+
+    /**
+     * 锁定对焦（定焦）。
+     *
+     * 开启：以画面中心点触发一次 AF 并 `disableAutoCancel()`，镜头不再反复拉风箱；
+     * 关闭：`cancelFocusAndMetering()` 交还给连续自动对焦。
+     */
+    fun setFocusLocked(locked: Boolean) {
+        focusLocked = locked
+        val cam = camera ?: return
+        runCatching {
+            if (locked) applyFocusLock(cam) else cam.cameraControl.cancelFocusAndMetering()
+        }
+        diag("focus locked -> $locked")
+    }
+
+    private fun applyFocusLock(cam: Camera) {
+        val factory = SurfaceOrientedMeteringPointFactory(
+            bufferWidthPx.toFloat(),
+            bufferHeightPx.toFloat()
+        )
+        // 中心点：无论缓冲区是横是竖，0.5/0.5 归一化后都落在画面正中
+        val point = factory.createPoint(bufferWidthPx / 2f, bufferHeightPx / 2f)
+        cam.cameraControl.startFocusAndMetering(
+            FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF)
+                .disableAutoCancel()
+                .build()
+        )
+    }
+
+    private fun resetCameraControls() {
+        torchRequested = false
+        focusLocked = false
+        val cam = camera ?: return
+        runCatching { cam.cameraControl.enableTorch(false) }
+        runCatching { cam.cameraControl.cancelFocusAndMetering() }
+    }
+
+    /** 当前手动画面旋转角（0/90/180/270） */
     fun currentRotationDegrees(): Int = appliedRotation
 
     /** 当前是否处于镜像状态 */
     fun currentMirror(): Boolean = appliedMirror
 
-    /** 手动补转：只翻 180°，自动方向由 CameraX 纹理矩阵负责 */
+    /** 手动画面旋转：接受 0/90/180/270，非法值归零 */
     fun applyRotationNow(degrees: Int) {
         val normalized = ((degrees % 360) + 360) % 360
-        val safe = if (normalized % 180 == 0) normalized else (normalized + 90) % 360
+        val safe = if (normalized % 90 == 0) normalized else 0
         appliedRotation = safe
         glHandler.post { glPipeline.setManualRotation(safe) }
         diag("manual rotation -> $safe")
@@ -351,7 +418,7 @@ class VideoRecorderController(
         glHandler.post { glPipeline.setMirror(enabled) }
     }
 
-    /** 交回自动方向：清除手动 180°，纹理矩阵会恢复系统方向 */
+    /** 回到 0°（跟随相机自动摆正） */
     fun resetRotationToAuto() {
         appliedRotation = 0
         glHandler.post { glPipeline.setManualRotation(0) }
@@ -867,7 +934,16 @@ class VideoRecorderController(
                     .build()
                 analysis.setAnalyzer(analysisExecutor, analyzer)
                 provider.unbindAll()
-                provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+                val bound = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+                // 保存 Camera 引用：补光灯 / 定焦都挂在 CameraControl 上
+                camera = bound
+                runCatching {
+                    if (torchRequested && bound.cameraInfo.hasFlashUnit()) {
+                        bound.cameraControl.enableTorch(true)
+                    }
+                    if (focusLocked) applyFocusLock(bound)
+                }
+                diag("camera bound hasFlashUnit=${runCatching { bound.cameraInfo.hasFlashUnit() }.getOrDefault(false)}")
 
                 // 记录分析流真实尺寸：它和预览同属相机输出，可反推相机是否横屏出图
                 runCatching {
@@ -933,7 +1009,10 @@ class VideoRecorderController(
             stationId = config.stationId,
             tags = watermarkTags,
             epochMs = now,
-            timeTrusted = watermarkTimeTrusted
+            timeTrusted = watermarkTimeTrusted,
+            showStation = config.showStationWatermark,
+            showWaybill = config.showWaybillWatermark,
+            showTime = config.showTimeWatermark
         )
     }
 
@@ -941,6 +1020,9 @@ class VideoRecorderController(
 
     private fun releaseInternal() {
         running = false
+        // 统一收灯、解除定焦：暂停/退出后镜头不能继续烤着，也不能保持锁定焦点
+        runCatching { resetCameraControls() }
+        camera = null
         runCatching { audioRecord?.stop() }
         runCatching { audioRecord?.release() }
         audioRecord = null

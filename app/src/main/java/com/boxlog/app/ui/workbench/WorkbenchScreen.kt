@@ -1,12 +1,13 @@
 package com.boxlog.app.ui.workbench
 
-import android.app.Activity
-import android.content.pm.ActivityInfo
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
 import android.view.Surface as AndroidSurface
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -22,11 +23,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Flip
+import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Rotate90DegreesCcw
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -49,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -64,6 +66,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.boxlog.app.DiagDriver
 import com.boxlog.app.model.AppState
+import com.boxlog.app.model.ScanFeedbackKind
 import com.boxlog.app.ui.BoxLogViewModel
 import com.boxlog.app.ui.WorkbenchUiState
 import com.boxlog.app.ui.theme.RecordRed
@@ -73,11 +76,18 @@ import com.boxlog.app.ui.theme.TextSecondary
 import com.boxlog.app.ui.theme.WarnAmber
 import kotlinx.coroutines.delay
 
+/** 扫码反馈配色：运单绿 / 异常琥珀 / 作废红 */
+private val FeedbackGreen = Color(0xFF22C55E)
+private val FeedbackAmber = Color(0xFFFFB300)
+private val FeedbackRed = Color(0xFFEF4444)
+private val FeedbackNeutral = Color(0xFF64748B)
+
 /**
  * 主录像工作台：全屏镜头 + 顶部状态条 + 右上角悬浮控制卡 + 底部主按钮 + 低功耗伪息屏。
  *
  * 版面原则：镜头尽量大，常驻控件只留"开始/暂停"这一个主按钮；
- * 旋转 / 镜像 / 息屏这类低频操作收进右上角悬浮小卡片，不再挤在底部一排。
+ * 补光 / 定焦 / 息屏这类高频但非核心的操作收进右上角悬浮小卡片。
+ * 画面旋转与镜像属于"装机时调一次"的设置，统一放在设置页，避免作业中误触。
  */
 @Composable
 fun WorkbenchScreen(
@@ -86,6 +96,8 @@ fun WorkbenchScreen(
     modifier: Modifier = Modifier
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
     val config by viewModel.config.collectAsStateWithLifecycle()
     var surface by remember { mutableStateOf<AndroidSurface?>(null) }
     var showManualDialog by remember { mutableStateOf(false) }
@@ -95,28 +107,52 @@ fun WorkbenchScreen(
     var manualDim by remember { mutableStateOf(false) }
     var autoDim by remember { mutableStateOf(false) }
     val dimmed = manualDim || autoDim
-    val activity = LocalContext.current.findActivity()
 
-    // 调试自检：MIUI 拦截 adb 注入点击，这里用与"开始工作/镜像/旋转"按钮完全相同的
-    // 代码路径跑一遍固定动作，便于外部抓图与核对成片。Release 包里 pending 恒为 false。
+    // 扫码反馈：边框一次性闪 350ms，胶囊停留约 1.2s 后淡出
+    val flashAlpha = remember { Animatable(0f) }
+    val capsuleAlpha = remember { Animatable(0f) }
+    var capsuleText by remember { mutableStateOf("") }
+    var capsuleKind by remember { mutableStateOf(ScanFeedbackKind.WAYBILL) }
+
+    // 调试自检：MIUI 拦截 adb 注入点击，这里用与按钮完全相同的代码路径跑一遍固定动作。
+    // Release 包里 pending 恒为 false。
     LaunchedEffect(Unit) {
         if (!DiagDriver.pending) return@LaunchedEffect
         DiagDriver.pending = false
         delay(1_200)
         viewModel.resetOrientation()
         delay(600)
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
         // 先只开预览让相机出暖帧，再录单，避免成片开头几秒是黑的
         viewModel.startWork(lifecycleOwner) { surface }
         delay(3_000)
         viewModel.manualRecord(null, lifecycleOwner) { surface }
         delay(DiagDriver.STEP_DELAY_MS)
-        viewModel.toggleMirror()
+        viewModel.setViewRotation(90)
         delay(DiagDriver.STEP_DELAY_MS)
-        viewModel.rotateCamera()
+        viewModel.setViewRotation(0)
+        viewModel.setMirrorEnabled(true)
         delay(DiagDriver.STEP_DELAY_MS)
         viewModel.pauseWork()
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+    }
+
+    // 进入工作台刷新今日计数（切换 Tab 回来也会重新拉一次）
+    LaunchedEffect(Unit) { viewModel.refreshTodayStats() }
+
+    LaunchedEffect(uiState.scanFeedback?.timestampMs) {
+        val feedback = uiState.scanFeedback ?: return@LaunchedEffect
+        capsuleText = feedback.label
+        capsuleKind = feedback.kind
+        flashAlpha.snapTo(1f)
+        flashAlpha.animateTo(0f, tween(durationMillis = 350))
+    }
+
+    LaunchedEffect(uiState.scanFeedback?.timestampMs) {
+        val feedback = uiState.scanFeedback ?: return@LaunchedEffect
+        if (feedback.label != capsuleText) capsuleText = feedback.label
+        capsuleAlpha.snapTo(0f)
+        capsuleAlpha.animateTo(1f, tween(durationMillis = 110))
+        delay(900)
+        capsuleAlpha.animateTo(0f, tween(durationMillis = 260))
     }
 
     // 伪息屏时把窗口亮度压到最低，退出时恢复系统亮度
@@ -131,24 +167,13 @@ fun WorkbenchScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> {
-                    viewModel.suspendWork("应用退到后台")
-                    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-                }
-
+                Lifecycle.Event.ON_STOP -> viewModel.suspendWork("应用退到后台")
                 Lifecycle.Event.ON_START -> viewModel.syncTime()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    // 只有工作期间锁定方向；空闲时恢复自动旋转，便于横屏工位使用。
-    LaunchedEffect(uiState.state) {
-        if (uiState.state == AppState.IDLE_STOPPED || uiState.state == AppState.ERROR_HALTED) {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-        }
     }
 
     LaunchedEffect(config.dimScreenTimeoutSec, uiState.state) {
@@ -188,7 +213,7 @@ fun WorkbenchScreen(
                             width: Int,
                             height: Int
                         ) {
-                            // 运行时窗口尺寸变化（旋转/分屏/折叠）也要让 GL 视口跟上，
+                            // 运行时窗口尺寸变化（分屏/折叠）也要让 GL 视口跟上，
                             // 否则录制中仍按旧尺寸铺满 → 拉伸。
                             viewModel.updateDisplaySize(width, height)
                             if (!viewModel.isRecorderRunning()) {
@@ -202,6 +227,17 @@ fun WorkbenchScreen(
                     })
                 }
             }
+        )
+
+        // 扫码成功：预览四周一次性高亮边框（非侵入式，不遮挡画面内容）
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .border(
+                    width = 3.dp,
+                    color = capsuleKind.accent().copy(alpha = flashAlpha.value),
+                    shape = RoundedCornerShape(2.dp)
+                )
         )
 
         // 顶部状态条
@@ -246,19 +282,23 @@ fun WorkbenchScreen(
                     )
                 }
                 Column(horizontalAlignment = Alignment.End) {
+                    // 今日计数单独一行，右列窄，绝不挤占左侧运单号
                     Text(
-                        text = "${formatBytes(uiState.storageBytes)} 可用",
-                        color = TextSecondary,
-                        fontSize = 10.sp
+                        text = "今日 ${uiState.todayCount} 单 · 异常 ${uiState.todayAbnormal}",
+                        color = if (uiState.todayAbnormal > 0) WarnAmber else TextSecondary,
+                        fontSize = 10.sp,
+                        fontWeight = if (uiState.todayAbnormal > 0) FontWeight.Bold else FontWeight.Normal
                     )
                     Text(
-                        text = if (uiState.batteryPercent in 0..100) {
-                            "电量 ${uiState.batteryPercent}%"
-                        } else {
-                            "电量 --"
-                        },
+                        text = "${formatBytes(uiState.storageBytes)} 可用 · " +
+                            if (uiState.batteryPercent in 0..100) {
+                                "电量 ${uiState.batteryPercent}%"
+                            } else {
+                                "电量 --"
+                            },
                         color = if (uiState.batteryPercent in 0..20) WarnAmber else TextSecondary,
-                        fontSize = 10.sp
+                        fontSize = 10.sp,
+                        maxLines = 1
                     )
                 }
             }
@@ -287,7 +327,33 @@ fun WorkbenchScreen(
             }
         }
 
-        // 右上角悬浮控制卡：旋转 / 镜像 / 息屏
+        // 扫码确认胶囊：画面中上方，1.2 秒淡出，不遮挡中心拆包区
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 132.dp)
+                .graphicsLayer {
+                    alpha = capsuleAlpha.value
+                    translationY = (1f - capsuleAlpha.value) * -16f
+                }
+        ) {
+            Surface(
+                color = capsuleKind.accent().copy(alpha = 0.88f),
+                shape = RoundedCornerShape(50)
+            ) {
+                Text(
+                    text = capsuleText,
+                    color = Color(0xFF10130F),
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp)
+                )
+            }
+        }
+
+        // 右上角悬浮控制卡：补光 / 定焦 / 息屏
         Column(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -296,19 +362,21 @@ fun WorkbenchScreen(
             horizontalAlignment = Alignment.End
         ) {
             FloatingAction(
-                icon = Icons.Filled.Rotate90DegreesCcw,
-                label = "旋转180°"
+                icon = Icons.Filled.FlashOn,
+                label = if (uiState.torchOn) "补光 开" else "补光 关",
+                active = uiState.torchOn,
+                enabled = uiState.torchAvailable
             ) {
                 lastInteraction = System.currentTimeMillis()
-                viewModel.rotateCamera()
+                viewModel.toggleTorch()
             }
             FloatingAction(
-                icon = Icons.Filled.Flip,
-                label = "镜像 ${if (uiState.mirrorEnabled) "开" else "关"}",
-                active = uiState.mirrorEnabled
+                icon = Icons.Filled.CenterFocusStrong,
+                label = if (uiState.focusLocked) "定焦 开" else "定焦 关",
+                active = uiState.focusLocked
             ) {
                 lastInteraction = System.currentTimeMillis()
-                viewModel.toggleMirror()
+                viewModel.toggleFocusLock()
             }
             FloatingAction(
                 icon = Icons.Filled.DarkMode,
@@ -343,18 +411,7 @@ fun WorkbenchScreen(
             Button(
                 onClick = {
                     lastInteraction = System.currentTimeMillis()
-                    if (working) {
-                        viewModel.pauseWork()
-                        activity?.requestedOrientation =
-                            ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-                    } else {
-                        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
-                        val started = viewModel.startWork(lifecycleOwner) { surface }
-                        if (!started) {
-                            activity?.requestedOrientation =
-                                ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-                        }
-                    }
+                    if (working) viewModel.pauseWork() else viewModel.startWork(lifecycleOwner) { surface }
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -449,15 +506,26 @@ fun WorkbenchScreen(
             onDismiss = { showManualDialog = false },
             onConfirm = { code ->
                 showManualDialog = false
-                if (uiState.state == AppState.IDLE_STOPPED ||
-                    uiState.state == AppState.ERROR_HALTED
-                ) {
-                    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
-                }
                 viewModel.manualRecord(code, lifecycleOwner) { surface }
             }
         )
     }
+}
+
+private fun ScanFeedbackKind.accent(): Color = when (this) {
+    ScanFeedbackKind.WAYBILL -> FeedbackGreen
+    ScanFeedbackKind.ABNORMAL -> FeedbackAmber
+    ScanFeedbackKind.CANCEL -> FeedbackRed
+    ScanFeedbackKind.NEUTRAL -> FeedbackNeutral
+}
+
+private fun android.content.Context.findActivity(): android.app.Activity? {
+    var current: android.content.Context? = this
+    while (current is android.content.ContextWrapper) {
+        if (current is android.app.Activity) return current
+        current = current.baseContext
+    }
+    return current as? android.app.Activity
 }
 
 /** 悬浮小卡片：半透明、拇指可点、不遮挡镜头中心 */
@@ -467,6 +535,7 @@ private fun FloatingAction(
     label: String,
     modifier: Modifier = Modifier,
     active: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Surface(
@@ -474,7 +543,8 @@ private fun FloatingAction(
         shape = RoundedCornerShape(14.dp),
         modifier = modifier
             .size(width = 62.dp, height = 54.dp)
-            .clickable(onClick = onClick)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.38f }
+            .clickable(enabled = enabled, onClick = onClick)
     ) {
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -530,15 +600,6 @@ private fun ManualRecordDialog(
             TextButton(onClick = { onConfirm(null) }) { Text("无单号先录") }
         }
     )
-}
-
-private fun android.content.Context.findActivity(): Activity? {
-    var context: android.content.Context? = this
-    while (context is android.content.ContextWrapper) {
-        if (context is Activity) return context
-        context = context.baseContext
-    }
-    return context as? Activity
 }
 
 internal fun stateColor(state: AppState): Color = when (state) {
