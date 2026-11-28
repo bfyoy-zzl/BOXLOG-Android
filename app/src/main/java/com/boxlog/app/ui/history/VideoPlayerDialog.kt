@@ -275,56 +275,58 @@ fun VideoPlayerDialog(
 
                 Spacer(Modifier.height(4.dp))
 
-                // 操作按钮行：-3s / 播放暂停 / +3s / 倍速
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = { seekTo(positionMs - SEEK_STEP_MS) }) {
-                        Icon(
-                            Icons.Filled.FastRewind,
-                            contentDescription = "后退 3 秒",
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                    Spacer(Modifier.size(12.dp))
-                    Surface(
-                        color = TechBlue,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clickable { togglePlay() }
+                // 操作按钮行：三键严格居中，倍速胶囊固定靠右。
+                // 外层 Column 已有 16dp 内边距，这里不再叠加，否则两侧会变成 32dp。
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        IconButton(onClick = { seekTo(positionMs - SEEK_STEP_MS) }) {
                             Icon(
-                                imageVector = if (isPlaying) Icons.Filled.Pause
-                                else Icons.Filled.PlayArrow,
-                                contentDescription = if (isPlaying) "暂停" else "播放",
+                                Icons.Filled.FastRewind,
+                                contentDescription = "后退 3 秒",
                                 tint = Color.White,
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                        Surface(
+                            color = TechBlue,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clickable { togglePlay() }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Filled.Pause
+                                    else Icons.Filled.PlayArrow,
+                                    contentDescription = if (isPlaying) "暂停" else "播放",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                        }
+                        IconButton(onClick = { seekTo(positionMs + SEEK_STEP_MS) }) {
+                            Icon(
+                                Icons.Filled.FastForward,
+                                contentDescription = "前进 3 秒",
+                                tint = Color.White,
+                                modifier = Modifier.size(28.dp)
                             )
                         }
                     }
-                    Spacer(Modifier.size(12.dp))
-                    IconButton(onClick = { seekTo(positionMs + SEEK_STEP_MS) }) {
-                        Icon(
-                            Icons.Filled.FastForward,
-                            contentDescription = "前进 3 秒",
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                    Spacer(Modifier.size(10.dp))
                     Surface(
                         color = Color(0xFF1E2530),
                         shape = RoundedCornerShape(50),
-                        modifier = Modifier.clickable {
-                            val index = SPEED_STEPS.indexOf(speed).let { if (it < 0) 0 else it }
-                            speed = SPEED_STEPS[(index + 1) % SPEED_STEPS.size]
-                            exoPlayer.setPlaybackSpeed(speed)
-                        }
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .clickable {
+                                val index = SPEED_STEPS.indexOf(speed).let { if (it < 0) 0 else it }
+                                speed = SPEED_STEPS[(index + 1) % SPEED_STEPS.size]
+                                exoPlayer.setPlaybackSpeed(speed)
+                            }
                     ) {
                         Text(
                             text = formatSpeed(speed),

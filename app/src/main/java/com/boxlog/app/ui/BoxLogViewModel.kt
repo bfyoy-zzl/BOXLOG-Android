@@ -29,6 +29,8 @@ import com.boxlog.app.scanner.MlKitScanAnalyzer
 import com.boxlog.app.state.RecordingSink
 import com.boxlog.app.state.RecordingStateMachine
 import com.boxlog.app.storage.BookmarkJsonStore
+import com.boxlog.app.storage.CardExporter
+import com.boxlog.app.storage.CardPreset
 import com.boxlog.app.storage.CommandCardGenerator
 import com.boxlog.app.storage.CrashLog
 import com.boxlog.app.storage.FileNamingHelper
@@ -128,6 +130,14 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events = _events.asSharedFlow()
+
+    /** 指令卡预览文件：非 null 时设置页弹出预览弹窗 */
+    private val _cardPreview = MutableStateFlow<File?>(null)
+    val cardPreview: StateFlow<File?> = _cardPreview.asStateFlow()
+
+    /** 指令卡正在生成 / 保存（按钮置灰用） */
+    private val _cardBusy = MutableStateFlow(false)
+    val cardBusy: StateFlow<Boolean> = _cardBusy.asStateFlow()
 
     private val updateManager = GitHubUpdateManager(app)
 
@@ -359,6 +369,30 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
         refreshHistory()
     }
 
+    /**
+     * 底部「结束录制」：手动保存本单后回到等待扫码（**不截尾**、不受 3 秒防误扫限制）。
+     *
+     * 与扫码 STOP 走两条不同入口，避免把「人按的按钮」当成「扫到的指令」。
+     */
+    fun finishRecording(): Boolean {
+        val saved = stateMachine.manualStopRecording()
+        if (saved) refreshHistory()
+        return saved
+    }
+
+    /** 底部「停止工作」：录制中先把本单不截尾存下来，再退出工作回到待机 */
+    fun stopWork() {
+        if (stateMachine.state == AppState.RECORDING) {
+            stateMachine.manualStopRecording()
+        }
+        pauseWork()
+    }
+
+    /** 工作台快捷胶囊：直接复用指令码逻辑，与扫码完全等价（冷却/打标/作废都一样） */
+    fun triggerCommand(type: CommandType) {
+        stateMachine.onCommand(type)
+    }
+
     fun attachDisplaySurface(surface: Surface?) {
         recorder.setDisplaySurface(surface)
     }
@@ -549,20 +583,53 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.value = _uiState.value.copy(stationId = configStore.current.stationId)
     }
 
-    fun exportCommandCards(asPdf: Boolean) {
+    fun exportCommandCards(preset: CardPreset, onReady: (File?, String?) -> Unit) {
+        if (_cardBusy.value) return
+        _cardBusy.value = true
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                if (asPdf) cardGenerator.generatePdf() else cardGenerator.generatePng()
-            }.onSuccess { file ->
-                mainHandler.post {
-                    appendTimeline("指令码卡片已导出：${file.name}")
-                    _events.tryEmit("已导出 ${file.name}")
-                }
-            }.onFailure {
-                mainHandler.post { appendTimeline("导出失败，请检查存储空间") }
+            val file = runCatching { cardGenerator.prepare(preset) }.getOrNull()
+            val savedPath = file?.let { runCatching { CardExporter.saveToDownloads(app, it) }.getOrNull() }
+            withContext(Dispatchers.Main) {
+                _cardBusy.value = false
+                if (savedPath != null) appendTimeline("指令卡已保存：$savedPath")
+                onReady(file, savedPath)
             }
         }
     }
+
+    /** 取出选中版式的 PDF，成功后置位 [cardPreview] 打开预览弹窗 */
+    fun previewCommandCards(preset: CardPreset) {
+        if (_cardBusy.value) return
+        _cardBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val file = runCatching { cardGenerator.prepare(preset) }.getOrNull()
+            withContext(Dispatchers.Main) {
+                _cardBusy.value = false
+                if (file == null) {
+                    appendTimeline("指令卡生成失败，请检查存储空间")
+                } else {
+                    _cardPreview.value = file
+                }
+            }
+        }
+    }
+
+    fun dismissCardPreview() {
+        _cardPreview.value = null
+    }
+
+    /** 保存到系统下载目录；回调给出面向用户的真实路径 */
+    fun saveCommandCards(file: File, onResult: (String?) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val path = runCatching { CardExporter.saveToDownloads(app, file) }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (path != null) appendTimeline("指令卡已保存：$path")
+                onResult(path)
+            }
+        }
+    }
+
+    fun shareCommandCards(file: File): Intent = CardExporter.shareIntent(app, file)
 
     fun todayFolderName(): String =
         FileNamingHelper.dayFolderName(System.currentTimeMillis())

@@ -67,6 +67,12 @@ android {
             "META-INF/DEPENDENCIES"
         )
     }
+
+    androidResources {
+        // WebView 走 file:///android_asset/ 读网页时要求 asset 未被压缩
+        // （Chromium 用 AAsset 直接映射文件），压缩进 APK 会直接白屏。
+        noCompress += listOf("html")
+    }
 }
 
 kotlin {

@@ -260,6 +260,79 @@ class RecordingStateMachineTest {
         assertFalse("中断封存必须保留全部已落盘内容", sink.finished.first().trimTail)
     }
 
+    // ------------------------------------------------ 手动「结束录制」入口
+
+    @Test
+    fun testManualStop_withinOneSecond_stillSavesWithoutTrimming() {
+        val sm = machine()
+        sm.startRecording()
+
+        // 3 秒防误扫只对扫码 STOP 生效；手动按钮握在手里，1 秒内也必须能存
+        clock.advance(1_000)
+        val saved = sm.manualStopRecording()
+
+        assertTrue("1 秒内手动结束必须真正保存", saved)
+        assertEquals(AppState.WAITING_WAYBILL, sm.state)
+        assertEquals(1, sink.finished.size)
+        assertFalse(
+            "手动结束默认不截尾，末尾细节不能被裁掉",
+            sink.finished.first().trimTail
+        )
+        assertEquals(1_000L, sink.finished.first().durationMs)
+        assertTrue(sink.announcements.contains("保存成功"))
+    }
+
+    @Test
+    fun testManualStop_returnsToWaitingForNextWaybill() {
+        val sm = machine()
+        sm.startRecording("SF1012345678901")
+        clock.advance(4_000)
+
+        sm.manualStopRecording()
+
+        // 状态 C → 状态 B：按钮组要立刻变回「停止工作 / 无单先录 / 手动录单」
+        assertEquals(AppState.WAITING_WAYBILL, sm.state)
+        assertNull(sm.currentWaybill)
+        assertEquals("SF1012345678901", sm.lastWaybill)
+
+        // 回到等待扫码后应能直接扫下一单
+        sm.onWaybill("YT7312345678901")
+        assertEquals(AppState.RECORDING, sm.state)
+        assertEquals("YT7312345678901", sm.currentWaybill)
+    }
+
+    @Test
+    fun testManualStop_keepsTagsAndBookmarks() {
+        val sm = machine()
+        sm.startRecording()
+
+        clock.advance(2_000)
+        sm.onCommand(CommandType.FLAG_DAMAGED)
+        clock.advance(1_000)
+
+        sm.manualStopRecording()
+
+        val snapshot = sink.finished.single()
+        assertEquals(listOf("破损"), snapshot.tags)
+        assertEquals(listOf("破损"), snapshot.bookmarks.map { it.label })
+        assertFalse(snapshot.trimTail)
+        assertFalse("手动结束不是作废，不能删文件", snapshot.discard)
+    }
+
+    @Test
+    fun testManualStop_whenNotRecording_isNoOp() {
+        val sm = machine()
+
+        assertFalse("待机时手动结束应当无效", sm.manualStopRecording())
+        assertEquals(AppState.IDLE_STOPPED, sm.state)
+        assertTrue(sink.finished.isEmpty())
+
+        sm.startWork()
+        assertFalse("等待扫码时手动结束应当无效", sm.manualStopRecording())
+        assertEquals(AppState.WAITING_WAYBILL, sm.state)
+        assertTrue(sink.finished.isEmpty())
+    }
+
     @Test
     fun testPauseWork_whileRecording_savesAndStops() {
         val sm = machine()

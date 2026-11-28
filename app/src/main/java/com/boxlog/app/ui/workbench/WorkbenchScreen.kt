@@ -4,17 +4,27 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
 import android.view.Surface as AndroidSurface
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,10 +35,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -68,6 +76,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.boxlog.app.DiagDriver
 import com.boxlog.app.model.AppState
+import com.boxlog.app.model.CommandType
 import com.boxlog.app.model.ScanFeedbackKind
 import com.boxlog.app.ui.BoxLogViewModel
 import com.boxlog.app.ui.WorkbenchUiState
@@ -103,6 +112,10 @@ fun WorkbenchScreen(
     val config by viewModel.config.collectAsStateWithLifecycle()
     var surface by remember { mutableStateOf<AndroidSurface?>(null) }
     var showManualDialog by remember { mutableStateOf(false) }
+    // 录像中点「停止工作」：先确认，防止误触直接退出
+    var showStopConfirm by remember { mutableStateOf(false) }
+    // 胶囊里的「作废」会丢文件，必须二次确认
+    var showCancelConfirm by remember { mutableStateOf(false) }
     var lastInteraction by remember { mutableLongStateOf(System.currentTimeMillis()) }
     // 手动息屏与自动息屏分开：手动点"息屏"后必须由用户点击唤醒，
     // 不能被自动息屏的倒计时逻辑覆盖（否则会"黑一下就变亮"）。
@@ -409,7 +422,10 @@ fun WorkbenchScreen(
             }
         }
 
-        // 底部：工作开关与手动录单
+        // 底部：按工作状态切换的三态操作栏
+        //
+        // 高度全部固定为 ActionBarHeight，三态之间只换内容不换尺寸，
+        // 避免「开始工作 ↔ 结束录制」来回点的时候整块 UI 上下跳动。
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -428,47 +444,82 @@ fun WorkbenchScreen(
                 )
             }
             if (uiState.timeline.isNotEmpty()) Spacer(Modifier.height(8.dp))
-            val working = uiState.state != AppState.IDLE_STOPPED &&
-                uiState.state != AppState.ERROR_HALTED
-            Button(
-                onClick = {
-                    lastInteraction = System.currentTimeMillis()
-                    if (working) viewModel.pauseWork() else viewModel.startWork(lifecycleOwner) { surface }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(60.dp),
-                shape = RoundedCornerShape(18.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (working) RecordRed else TechBlue
-                )
+
+            // 录像中才出现的快捷打标胶囊：与扫码指令完全等价，作废需二次确认
+            AnimatedVisibility(
+                visible = uiState.state == AppState.RECORDING,
+                enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+                exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()
             ) {
-                Icon(
-                    imageVector = if (working) Icons.Filled.Stop else Icons.Filled.PlayArrow,
-                    contentDescription = null
-                )
-                Spacer(Modifier.size(8.dp))
-                Text(
-                    text = if (working) "暂停工作" else "开始工作",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
+                QuickTagBar(
+                    activeTags = uiState.tags,
+                    onTag = { type ->
+                        lastInteraction = System.currentTimeMillis()
+                        viewModel.triggerCommand(type)
+                    },
+                    onCancelRequest = {
+                        lastInteraction = System.currentTimeMillis()
+                        showCancelConfirm = true
+                    }
                 )
             }
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = {
-                    lastInteraction = System.currentTimeMillis()
-                    showManualDialog = true
-                },
+
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(42.dp),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                    .height(ActionBarHeight)
             ) {
-                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.size(6.dp))
-                Text("手动录单", fontSize = 14.sp)
+                AnimatedContent(
+                    targetState = uiState.state,
+                    transitionSpec = {
+                        fadeIn(tween(140)) togetherWith fadeOut(tween(90))
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "workbench-action-bar"
+                ) { state ->
+                    when (state) {
+                        // A. 空闲 / 异常停录：只留一个全宽主按钮
+                        AppState.IDLE_STOPPED, AppState.ERROR_HALTED -> StartWorkButton(
+                            modifier = Modifier.fillMaxSize(),
+                            label = if (state == AppState.ERROR_HALTED) "重新开始工作" else "开始工作",
+                            onClick = {
+                                lastInteraction = System.currentTimeMillis()
+                                viewModel.startWork(lifecycleOwner) { surface }
+                            }
+                        )
+
+                        // B. 等待扫码：1:1:1 —— 左降权的停止工作 + 两个人工兜底
+                        AppState.WAITING_WAYBILL -> WaitingWaybillActions(
+                            modifier = Modifier.fillMaxSize(),
+                            onStopWork = {
+                                lastInteraction = System.currentTimeMillis()
+                                viewModel.stopWork()
+                            },
+                            onNoCode = {
+                                lastInteraction = System.currentTimeMillis()
+                                // 直接以 NOCODE+时间 开录，不弹窗
+                                viewModel.manualRecord(null, lifecycleOwner) { surface }
+                            },
+                            onManualInput = {
+                                lastInteraction = System.currentTimeMillis()
+                                showManualDialog = true
+                            }
+                        )
+
+                        // C. 录像中：1:2 —— 左降权停止工作（带确认）+ 右高权重结束录制
+                        AppState.RECORDING -> RecordingActions(
+                            modifier = Modifier.fillMaxSize(),
+                            onStopWork = {
+                                lastInteraction = System.currentTimeMillis()
+                                showStopConfirm = true
+                            },
+                            onFinish = {
+                                lastInteraction = System.currentTimeMillis()
+                                viewModel.finishRecording()
+                            }
+                        )
+                    }
+                }
             }
         }
 
@@ -532,6 +583,40 @@ fun WorkbenchScreen(
             }
         )
     }
+
+    if (showStopConfirm) {
+        AlertDialog(
+            onDismissRequest = { showStopConfirm = false },
+            title = { Text("正在录像") },
+            text = { Text("当前正在录像，是否保存并停止工作？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showStopConfirm = false
+                    viewModel.stopWork()
+                }) { Text("保存并停止") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showStopConfirm = false }) { Text("继续录像") }
+            }
+        )
+    }
+
+    if (showCancelConfirm) {
+        AlertDialog(
+            onDismissRequest = { showCancelConfirm = false },
+            title = { Text("作废本单") },
+            text = { Text("将丢弃当前这一单的录像文件，且无法恢复。确定作废？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showCancelConfirm = false
+                    viewModel.cancelCurrent()
+                }) { Text("作废", color = RecordRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCancelConfirm = false }) { Text("取消") }
+            }
+        )
+    }
 }
 
 private fun ScanFeedbackKind.accent(): Color = when (this) {
@@ -586,6 +671,192 @@ private fun FloatingAction(
     }
 }
 
+/** 底部操作栏固定高度：三态共用，切换只换内容不换尺寸 */
+private val ActionBarHeight = 60.dp
+
+/** 状态 A：全宽「开始工作」 */
+@Composable
+private fun StartWorkButton(
+    modifier: Modifier = Modifier,
+    label: String,
+    onClick: () -> Unit
+) {
+    Button(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = TechBlue)
+    ) {
+        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+        Spacer(Modifier.size(8.dp))
+        Text(label, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/** 状态 B：1 : 1 : 1 —— 左侧「停止工作」降权，右侧两个人工兜底 */
+@Composable
+private fun WaitingWaybillActions(
+    modifier: Modifier = Modifier,
+    onStopWork: () -> Unit,
+    onNoCode: () -> Unit,
+    onManualInput: () -> Unit
+) {
+    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SecondaryAction("停止工作", Modifier.weight(1f).fillMaxHeight(), onStopWork)
+        FlatAction("无单先录", Modifier.weight(1f).fillMaxHeight(), onNoCode)
+        Button(
+            onClick = onManualInput,
+            modifier = Modifier.weight(1f).fillMaxHeight(),
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = TechBlue),
+            contentPadding = PaddingValues(horizontal = 4.dp)
+        ) {
+            Text("手动录单", fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+    }
+}
+
+/** 状态 C：1 : 2 —— 左降权停止工作（带确认），右高权重结束录制 */
+@Composable
+private fun RecordingActions(
+    modifier: Modifier = Modifier,
+    onStopWork: () -> Unit,
+    onFinish: () -> Unit
+) {
+    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SecondaryAction("停止工作", Modifier.weight(1f).fillMaxHeight(), onStopWork)
+        Button(
+            onClick = onFinish,
+            modifier = Modifier.weight(2f).fillMaxHeight(),
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = SuccessGreen,
+                contentColor = Color(0xFF06231A)
+            ),
+            contentPadding = PaddingValues(horizontal = 8.dp)
+        ) {
+            Text(
+                "结束录制 · 保存本单",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+/** 次要动作：深灰底 + 描边，刻意压低视觉权重（误触也损失最小） */
+@Composable
+private fun SecondaryAction(
+    text: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    OutlinedButton(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, Color(0xFF2B3442)),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = Color(0xFF12161D),
+            contentColor = Color(0xFF93A0B0)
+        ),
+        contentPadding = PaddingValues(horizontal = 6.dp)
+    ) {
+        Text(text, fontSize = 14.sp, maxLines = 1)
+    }
+}
+
+/** 高频兜底：比次要动作亮一档，但仍不抢主按钮的对比度 */
+@Composable
+private fun FlatAction(
+    text: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    OutlinedButton(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, Color(0xFF33415C)),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = Color(0xFF1B2432),
+            contentColor = Color.White
+        ),
+        contentPadding = PaddingValues(horizontal = 6.dp)
+    ) {
+        Text(text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+/** 录像中的快捷打标条：与扫指令码等价，作废单独走二次确认 */
+@Composable
+private fun QuickTagBar(
+    activeTags: List<String>,
+    onTag: (CommandType) -> Unit,
+    onCancelRequest: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        QuickTagChip("异常", activeTags.contains("异常"), Modifier.weight(1f)) {
+            onTag(CommandType.FLAG_ABNORMAL)
+        }
+        QuickTagChip("少件", activeTags.contains("少件"), Modifier.weight(1f)) {
+            onTag(CommandType.FLAG_MISSING)
+        }
+        QuickTagChip("破损", activeTags.contains("破损"), Modifier.weight(1f)) {
+            onTag(CommandType.FLAG_DAMAGED)
+        }
+        QuickTagChip("错发", activeTags.contains("错发"), Modifier.weight(1f)) {
+            onTag(CommandType.FLAG_WRONG)
+        }
+        QuickTagChip("作废", active = false, modifier = Modifier.weight(1f), danger = true) {
+            onCancelRequest()
+        }
+    }
+}
+
+@Composable
+private fun QuickTagChip(
+    label: String,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    danger: Boolean = false,
+    onClick: () -> Unit
+) {
+    val background = when {
+        danger -> Color(0x33EF4444)
+        active -> WarnAmber.copy(alpha = 0.92f)
+        else -> Color(0x2EFFFFFF)
+    }
+    val foreground = when {
+        danger -> Color(0xFFFCA5A5)
+        active -> Color(0xFF1A1A1A)
+        else -> Color(0xFFE5E7EB)
+    }
+    Surface(
+        color = background,
+        shape = RoundedCornerShape(50),
+        modifier = modifier
+            .height(28.dp)
+            .clickable(onClick = onClick)
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+            Text(
+                label,
+                color = foreground,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    }
+}
+
 @Composable
 private fun ManualRecordDialog(
     recording: Boolean,
@@ -607,7 +878,7 @@ private fun ManualRecordDialog(
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "无单号先录：以 NOCODE+时间 作为临时单号，事后可在历史页反查。",
+                    "留空直接确认也可以，会用 NOCODE+时间 作临时单号；无单先录有独立按钮。",
                     fontSize = 12.sp,
                     color = TextSecondary
                 )
@@ -619,7 +890,7 @@ private fun ManualRecordDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = { onConfirm(null) }) { Text("无单号先录") }
+            TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
 }

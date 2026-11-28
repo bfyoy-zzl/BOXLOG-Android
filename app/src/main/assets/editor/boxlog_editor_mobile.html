@@ -1,0 +1,1527 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>开箱录 BOXLOG · 指令码手机排版器</title>
+  <style id="dynamic-page-style">
+    @page { size: 210mm 297mm; margin: 0; }
+  </style>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --surface: #141a24;
+      --surface-2: #1c2433;
+      --border: #283244;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --primary: #2563eb;
+      --primary-soft: rgba(37, 99, 235, 0.18);
+      --ok: #10b981;
+      --warn: #f59e0b;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+      font-family: "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+    }
+
+    /* App Shell */
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      width: 100%;
+    }
+
+    /* Top Bar */
+    .topbar {
+      height: 52px;
+      padding: 0 12px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .brand-title {
+      font-size: 15px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .lock-badge {
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.16);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      white-space: nowrap;
+    }
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      border-radius: 10px;
+      height: 36px;
+      padding: 0 11px;
+      font-size: 12px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      cursor: pointer;
+    }
+    .btn:active { opacity: 0.8; transform: scale(0.98); }
+    .btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    .btn-ghost {
+      background: transparent;
+      border-color: var(--border);
+      color: var(--muted);
+    }
+    .btn-sm {
+      height: 30px;
+      padding: 0 9px;
+      font-size: 12px;
+      border-radius: 8px;
+    }
+
+    /* Preview Stage (Top Half) */
+    .preview-zone {
+      flex: 0 0 44%;
+      min-height: 200px;
+      display: flex;
+      flex-direction: column;
+      background: #1e293b;
+      position: relative;
+      transition: flex-basis 0.2s ease;
+    }
+    .app-shell.full-preview .preview-zone {
+      flex: 1 1 auto;
+    }
+    .app-shell.full-preview .controls-zone {
+      display: none;
+    }
+    .preview-bar {
+      height: 36px;
+      padding: 0 12px;
+      background: rgba(15, 23, 42, 0.85);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: #cbd5e1;
+      flex-shrink: 0;
+    }
+    .preview-bar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .preview-scroll {
+      flex: 1;
+      overflow: auto;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-start;
+      padding: 12px;
+      -webkit-overflow-scrolling: touch;
+    }
+    .sheet-wrapper {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      width: 100%;
+    }
+    .sheet-block {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    .sheet-scale-box {
+      transform-origin: top left;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+      border-radius: 2px;
+      overflow: hidden;
+      background: #ffffff;
+    }
+    .print-sheet {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .cards-grid {
+      flex: 1;
+      display: grid;
+      min-height: 0;
+      min-width: 0;
+    }
+    .cmd-card {
+      position: relative;
+      display: flex;
+      overflow: hidden;
+      min-height: 0;
+      min-width: 0;
+    }
+    .cmd-card.cut-marks {
+      outline: 0.35mm dashed rgba(100, 116, 139, 0.55);
+      outline-offset: 0.6mm;
+    }
+    .qr-svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+      shape-rendering: crispEdges;
+    }
+    .pager-bar {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      padding: 6px 12px;
+      background: rgba(15, 23, 42, 0.9);
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 12px;
+      flex-shrink: 0;
+    }
+    .pager-bar.hidden { display: none; }
+
+    /* Bottom Controls Zone (Mobile Touch Friendly) */
+    .controls-zone {
+      flex: 1 1 56%;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+    }
+    .tab-bar {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      padding: 8px 12px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .tab-btn {
+      height: 36px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: var(--primary-soft);
+      border-color: var(--primary);
+      color: #60a5fa;
+    }
+    .panels-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 14px 28px;
+      -webkit-overflow-scrolling: touch;
+    }
+    .tab-panel { display: flex; flex-direction: column; gap: 14px; }
+    .tab-panel.hidden { display: none; }
+
+    /* Form Controls */
+    .group {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .group-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .chip-card {
+      text-align: left;
+      padding: 10px;
+      border-radius: 10px;
+      border: 1.5px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+    }
+    .chip-card.active {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+    }
+    .chip-card-title {
+      font-size: 13px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 3px;
+    }
+    .chip-card-desc {
+      font-size: 11px;
+      color: var(--muted);
+      margin: 0;
+      line-height: 1.3;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+    .seg-btn {
+      height: 40px;
+      border-radius: 10px;
+      border: 1.5px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      line-height: 1.15;
+    }
+    .seg-btn.active {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+      color: #93c5fd;
+    }
+    .seg-sub { font-size: 10px; font-weight: 400; opacity: 0.8; }
+
+    .range-row { display: flex; flex-direction: column; gap: 6px; }
+    .range-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .range-val {
+      font-family: ui-monospace, monospace;
+      color: var(--warn);
+      font-weight: 700;
+    }
+    input[type="range"] {
+      width: 100%;
+      height: 28px;
+      accent-color: #3b82f6;
+      margin: 0;
+    }
+    select, input[type="text"], input[type="number"] {
+      width: 100%;
+      height: 40px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 0 10px;
+      font-size: 13px;
+      outline: none;
+    }
+    select:focus, input[type="text"]:focus, input[type="number"]:focus {
+      border-color: var(--primary);
+    }
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 40px;
+      gap: 10px;
+      cursor: pointer;
+    }
+    .switch-row span { font-size: 13px; color: var(--text); }
+    input[type="checkbox"] {
+      width: 20px;
+      height: 20px;
+      accent-color: #2563eb;
+      flex-shrink: 0;
+    }
+    .color-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 12px;
+    }
+    input[type="color"] {
+      width: 30px;
+      height: 26px;
+      border: none;
+      background: transparent;
+      padding: 0;
+      cursor: pointer;
+    }
+
+    /* Per-card editor item */
+    .card-item {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .card-item.disabled { opacity: 0.5; }
+    .card-item-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .card-item-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .card-item-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .cmd-locked {
+      font-family: ui-monospace, monospace;
+      font-size: 11px;
+      color: var(--muted);
+      background: var(--bg);
+      padding: 4px 8px;
+      border-radius: 6px;
+      display: flex;
+      justify-content: space-between;
+    }
+
+    /* Toast */
+    #toast {
+      position: fixed;
+      top: 62px;
+      left: 50%;
+      transform: translateX(-50%) translateY(-8px);
+      z-index: 9999;
+      background: rgba(15, 23, 42, 0.95);
+      color: #fff;
+      border: 1px solid #334155;
+      padding: 8px 14px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s, transform 0.2s;
+      white-space: nowrap;
+      max-width: 90vw;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    /* Print rules: output ALL pages at exact mm dimensions */
+    @media print {
+      html, body {
+        background: #ffffff !important;
+        height: auto !important;
+        overflow: visible !important;
+      }
+      .no-print { display: none !important; }
+      .app-shell { display: block !important; height: auto !important; }
+      .preview-zone { display: block !important; background: #fff !important; flex: none !important; }
+      .preview-scroll { display: block !important; overflow: visible !important; padding: 0 !important; }
+      .sheet-wrapper { display: block !important; padding: 0 !important; gap: 0 !important; }
+      .sheet-block {
+        display: block !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        page-break-after: always;
+        break-after: page;
+      }
+      .sheet-block.screen-hidden { display: block !important; }
+      .sheet-block:last-child { page-break-after: auto; break-after: auto; }
+      .sheet-scale-outer { width: auto !important; height: auto !important; }
+      .sheet-scale-box {
+        transform: none !important;
+        width: auto !important;
+        height: auto !important;
+        box-shadow: none !important;
+        border-radius: 0 !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="app-shell" class="app-shell">
+    <!-- Top Action Bar -->
+    <header class="topbar no-print">
+      <div class="brand">
+        <span class="brand-title">指令码排版器</span>
+        <span class="lock-badge">原码锁定</span>
+      </div>
+      <div class="top-actions">
+        <button id="btn-reset" type="button" class="btn btn-ghost">重置</button>
+        <button id="btn-export-png" type="button" class="btn">存PNG</button>
+        <button id="btn-print" type="button" class="btn btn-primary">打印/PDF</button>
+      </div>
+    </header>
+
+    <!-- Top Half: Live Paper Preview -->
+    <section class="preview-zone">
+      <div class="preview-bar no-print">
+        <span id="status-summary" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">A4 纵向 · 1页</span>
+        <div class="preview-bar-right">
+          <button id="btn-zoom-out" type="button" class="btn btn-sm">−</button>
+          <span id="val-zoom" style="min-width:36px;text-align:center;font-family:monospace;">自动</span>
+          <button id="btn-zoom-in" type="button" class="btn btn-sm">+</button>
+          <button id="btn-full-preview" type="button" class="btn btn-sm">全屏</button>
+        </div>
+      </div>
+
+      <div id="preview-scroll" class="preview-scroll">
+        <div id="sheets-container" class="sheet-wrapper"></div>
+      </div>
+
+      <!-- Multi-page pager (shown when pages > 1) -->
+      <div id="pager-bar" class="pager-bar no-print hidden">
+        <button id="btn-prev-page" type="button" class="btn btn-sm">上一页</button>
+        <span id="val-page-indicator" style="font-family:monospace;">1 / 7</span>
+        <button id="btn-next-page" type="button" class="btn btn-sm">下一页</button>
+      </div>
+    </section>
+
+    <!-- Bottom Half: Touch-Friendly Controls -->
+    <section class="controls-zone no-print">
+      <nav class="tab-bar">
+        <button type="button" data-tab="style" class="tab-btn active">风格</button>
+        <button type="button" data-tab="layout" class="tab-btn">纸张</button>
+        <button type="button" data-tab="typo" class="tab-btn">字号元素</button>
+        <button type="button" data-tab="cards" class="tab-btn">单卡</button>
+      </nav>
+
+      <div class="panels-scroll">
+        <!-- TAB 1: STYLE -->
+        <div id="tab-style" class="tab-panel">
+          <div class="group">
+            <div class="group-title">一键风格预设</div>
+            <div class="grid-2">
+              <button type="button" data-preset="industrial" class="chip-card active">
+                <div class="chip-card-title"><span class="dot" style="background:#dc2626;"></span>工业高反差</div>
+                <p class="chip-card-desc">白底省墨、顶部色条</p>
+              </button>
+              <button type="button" data-preset="fullcolor" class="chip-card">
+                <div class="chip-card-title"><span class="dot" style="background:#d97706;"></span>全彩卡片</div>
+                <p class="chip-card-desc">高饱和全彩底、极醒目</p>
+              </button>
+              <button type="button" data-preset="thermal" class="chip-card">
+                <div class="chip-card-title"><span class="dot" style="background:#e2e8f0;border:1px solid #000;"></span>黑白省墨</div>
+                <p class="chip-card-desc">纯黑白，热敏/激光绝配</p>
+              </button>
+              <button type="button" data-preset="darktech" class="chip-card">
+                <div class="chip-card-title"><span class="dot" style="background:#0ea5e9;"></span>暗黑科技</div>
+                <p class="chip-card-desc">深蓝底色，适合台卡副屏</p>
+              </button>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-title">卡片方向</div>
+            <div class="grid-2">
+              <button type="button" data-orient="vertical" class="seg-btn active">竖版卡片</button>
+              <button type="button" data-orient="horizontal" class="seg-btn">横版标签</button>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-title">二维码与边框</div>
+            <div class="range-row">
+              <div class="range-head"><span>二维码占比</span><span id="val-qr-scale" class="range-val">68%</span></div>
+              <input id="inp-qr-scale" type="range" min="42" max="86" step="2" value="68" />
+            </div>
+            <div class="range-row">
+              <div class="range-head"><span>安全留白</span><span id="val-qr-quiet" class="range-val">3 格</span></div>
+              <input id="inp-qr-quiet" type="range" min="1" max="5" step="1" value="3" />
+            </div>
+            <div class="range-row">
+              <div class="range-head"><span>卡片圆角</span><span id="val-radius" class="range-val">4 mm</span></div>
+              <input id="inp-radius" type="range" min="0" max="14" step="0.5" value="4" />
+            </div>
+            <div class="range-row">
+              <div class="range-head"><span>边框粗细</span><span id="val-border" class="range-val">0.5 mm</span></div>
+              <input id="inp-border" type="range" min="0" max="2" step="0.1" value="0.5" />
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-title">全局配色</div>
+            <div class="grid-2">
+              <label class="color-row"><span>纸张底色</span><input id="inp-paper-bg" type="color" value="#ffffff" /></label>
+              <label class="color-row"><span>卡片底色</span><input id="inp-card-bg" type="color" value="#ffffff" /></label>
+              <label class="color-row"><span>二维码色</span><input id="inp-qr-fg" type="color" value="#000000" /></label>
+              <label class="color-row"><span>码区底色</span><input id="inp-qr-bg" type="color" value="#ffffff" /></label>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 2: PAPER & LAYOUT -->
+        <div id="tab-layout" class="tab-panel hidden">
+          <div class="group">
+            <div class="group-title">排版模式</div>
+            <div class="grid-2">
+              <button type="button" data-mode="combined" class="seg-btn active">
+                <span>合在一起</span><span class="seg-sub">多张拼在同一页</span>
+              </button>
+              <button type="button" data-mode="split" class="seg-btn">
+                <span>拆分单张</span><span class="seg-sub">每张码独立一页</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-title">
+              <span>纸张 / 热敏尺寸 (mm)</span>
+              <button id="btn-swap-paper" type="button" class="btn btn-sm">纵横互换</button>
+            </div>
+            <select id="sel-paper">
+              <option value="a4-p">A4 纵向 (210 × 297 mm)</option>
+              <option value="a4-l">A4 横向 (297 × 210 mm)</option>
+              <option value="thermal-130x76">热敏面单 (130 × 76 mm)</option>
+              <option value="thermal-100x150">热敏面单 (100 × 150 mm)</option>
+              <option value="thermal-80x80">热敏方标 (80 × 80 mm)</option>
+              <option value="thermal-70x50">热敏横标 (70 × 50 mm)</option>
+              <option value="thermal-60x40">热敏小标 (60 × 40 mm)</option>
+              <option value="a5-p">A5 纵向 (148 × 210 mm)</option>
+              <option value="custom">自定义尺寸…</option>
+            </select>
+            <div class="grid-2">
+              <div>
+                <div style="font-size:11px;color:var(--muted);margin-bottom:4px;">宽度 (mm)</div>
+                <input id="inp-paper-w" type="number" min="30" max="500" step="1" value="210" />
+              </div>
+              <div>
+                <div style="font-size:11px;color:var(--muted);margin-bottom:4px;">高度 (mm)</div>
+                <input id="inp-paper-h" type="number" min="30" max="500" step="1" value="297" />
+              </div>
+            </div>
+          </div>
+
+          <div id="combined-options" class="group">
+            <div class="group-title">拼版网格</div>
+            <div class="range-row">
+              <div class="range-head"><span>每行列数</span><span id="val-cols" class="range-val">2 列</span></div>
+              <input id="inp-cols" type="range" min="1" max="4" step="1" value="2" />
+            </div>
+            <div class="range-row">
+              <div class="range-head"><span>每页行数</span><span id="val-rows" class="range-val">4 行</span></div>
+              <input id="inp-rows" type="range" min="1" max="5" step="1" value="4" />
+            </div>
+            <div class="range-row">
+              <div class="range-head"><span>卡片间距</span><span id="val-gap" class="range-val">6 mm</span></div>
+              <input id="inp-gap" type="range" min="0" max="20" step="1" value="6" />
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-title">边距与辅助线</div>
+            <div class="range-row">
+              <div class="range-head"><span>页面边距</span><span id="val-margin" class="range-val">10 mm</span></div>
+              <input id="inp-margin" type="range" min="2" max="25" step="1" value="10" />
+            </div>
+            <label class="switch-row"><span>显示裁剪虚线框</span><input id="chk-cut-marks" type="checkbox" checked /></label>
+            <label class="switch-row"><span>显示拼版页眉</span><input id="chk-sheet-header" type="checkbox" checked /></label>
+          </div>
+        </div>
+
+        <!-- TAB 3: TYPO & ELEMENTS -->
+        <div id="tab-typo" class="tab-panel hidden">
+          <div class="group">
+            <div class="group-title">字体与字号</div>
+            <select id="sel-font">
+              <option value="sans">现代无衬线（系统默认）</option>
+              <option value="heavy">工业粗黑体（远距醒目）</option>
+              <option value="serif">正式衬线体</option>
+              <option value="mono">极客等宽体</option>
+              <option value="round">圆润友好体</option>
+            </select>
+            <div class="range-row">
+              <div class="range-head"><span>中文主标题</span><span id="val-title-size" class="range-val">6.5 mm</span></div>
+              <input id="inp-title-size" type="range" min="3" max="14" step="0.5" value="6.5" />
+            </div>
+            <div class="range-row">
+              <div class="range-head"><span>英文副标</span><span id="val-en-size" class="range-val">3.0 mm</span></div>
+              <input id="inp-en-size" type="range" min="1.8" max="7" step="0.2" value="3.0" />
+            </div>
+            <div class="range-row">
+              <div class="range-head"><span>指令文本</span><span id="val-code-size" class="range-val">2.6 mm</span></div>
+              <input id="inp-code-size" type="range" min="1.6" max="5.5" step="0.2" value="2.6" />
+            </div>
+            <div class="range-row">
+              <div class="range-head"><span>卡片内边距</span><span id="val-padding" class="range-val">4.0 mm</span></div>
+              <input id="inp-padding" type="range" min="1" max="10" step="0.5" value="4" />
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-title">显示元素</div>
+            <label class="switch-row"><span>BOXLOG 品牌 LOGO</span><input id="chk-show-logo" type="checkbox" checked /></label>
+            <label class="switch-row"><span>功能图标</span><input id="chk-show-icon" type="checkbox" checked /></label>
+            <label class="switch-row"><span>英文标签 (STOP/FLAG)</span><input id="chk-show-en" type="checkbox" checked /></label>
+            <label class="switch-row"><span>底层指令文本</span><input id="chk-show-cmd" type="checkbox" checked /></label>
+            <label class="switch-row"><span>底部提示语</span><input id="chk-show-hint" type="checkbox" checked /></label>
+            <input id="inp-global-hint" type="text" value="扫码执行 · 无需手输" placeholder="底部提示语" />
+          </div>
+        </div>
+
+        <!-- TAB 4: PER-CARD -->
+        <div id="tab-cards" class="tab-panel hidden">
+          <div class="group">
+            <div class="group-title">
+              <span>选择要输出的指令卡</span>
+              <div style="display:flex;gap:6px;">
+                <button id="btn-sel-all" type="button" class="btn btn-sm">全选</button>
+                <button id="btn-sel-core" type="button" class="btn btn-sm">仅控制</button>
+                <button id="btn-sel-flags" type="button" class="btn btn-sm">仅异常</button>
+              </div>
+            </div>
+            <div id="cards-editor-list" style="display:flex;flex-direction:column;gap:10px;"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="no-print"></div>
+
+  <script>
+    const QR_MATRICES = {"stop":{"decoded":"BOXLOG:CMD:STOP","verified":true,"size":25,"rows":["1111111010111100001111111","1000001001011101101000001","1011101010101001101011101","1011101001111111001011101","1011101011010111101011101","1000001000110110001000001","1111111010101010101111111","0000000010001010100000000","0000011001001100101010101","0110100010010001001101101","1111101010000111111000010","1000000000010110011100010","0000101101101011110010110","1100010110101110111000010","1000111101111010001111111","1011010100001011001000101","1011011011101100111110101","0000000010100011100011100","1111111001001101101011010","1000001011011010100011010","1011101001011011111111011","1011101000100101101100101","1011101000011001001110101","1000001001010100010111100","1111111000111000010101011"]},"abnormal":{"decoded":"BOXLOG:CMD:FLAG:ABNORMAL","verified":true,"size":29,"rows":["11111110001100111100001111111","10000010010001011010001000001","10111010001100111001001011101","10111010011010100010101011101","10111010110001101011001011101","10000010000100011111101000001","11111110101010101010101111111","00000000101011100000000000000","00110011100001110010011010000","00101000100010011110110101001","00111110110110110001100111010","01101001110010111100110111001","01010010010111101111001011110","11101101110111001101001000000","00001011001010111010001010111","11000101110101111101100101110","01010010111010011111000100101","00001101001111011001011000000","10101111111000010010111011010","00100101100000001110111111100","01100010010110110101111111010","00000000100111111000100011000","11111110111000001101101011111","10000010010111100000100011001","10111010001100011000111111001","10111010110100100001111011000","10111010101101101011110001101","10000010000100010100001000111","11111110010110110001001101000"]},"missing":{"decoded":"BOXLOG:CMD:FLAG:MISSING","verified":true,"size":29,"rows":["11111110011000001111001111111","10000010110111111100101000001","10111010010101001101101011101","10111010010100001001101011101","10111010001000001000001011101","10000010110101010011001000001","11111110101010101010101111111","00000000110111010110100000000","00001111010100000010001100010","01011000101100111101110011111","11100111101110100100111000001","10100000101101001110000101111","00000110000100010001111010100","11100101101111000110001111010","01101010101100110111000111111","00011100011111001111110011110","00101011101100010010111011101","11110000101100101101000101101","00000110100111010111010110010","00111100100100101001100011000","11010011111101100010111110101","00000000101011001001100010100","11111110111010111011101011011","10000010100010110101100010000","10111010110000000111111110111","10111010010011001010111101100","10111010001111000100100100011","10000010000000100011011110010","11111110010001111001110011100"]},"damaged":{"decoded":"BOXLOG:CMD:FLAG:DAMAGED","verified":true,"size":29,"rows":["11111110111111111110001111111","10000010011001010010001000001","10111010011001001011001011101","10111010101010010000101011101","10111010001011101011001011101","10000010000100001101101000001","11111110101010101010101111111","00000000001110000111100000000","00101110100101011011010001001","01110001111011000011000101001","10101111010011001000001110111","10001000000111110001001101110","00110010011011111000110011001","10011000010001001010111001100","11000111110110001111110001010","11010101111110010110111010101","11001111111000101101110010111","00110100100110101111110010011","10000010101001010101100001000","01011001010111101010101011101","10110011111100001111111110100","00000000100110011001100010001","11111110001011000001101011101","10000010100011101110100011000","10111010101011110000111111111","10111010001001100010001010110","10111010110110111010010011101","10000010000110110010010111011","11111110000000101100111010101"]},"wrong":{"decoded":"BOXLOG:CMD:FLAG:WRONG","verified":true,"size":29,"rows":["11111110011001011100001111111","10000010010011011010001000001","10111010000100111001001011101","10111010000111100000101011101","10111010110010110011001011101","10000010001000001111101000001","11111110101010101010101111111","00000000110010011000000000000","00110011110001010010011010000","10011101111010011110110101101","01111011000110100001100110010","11010100010110001100110111101","00101010001110110111001010010","01100001000011010111001000010","11110010001111000100001010100","01001100101011101101100101110","10001010001110101011000000101","01011100100011110101011001000","10001110100100010110111110011","00101101001011111010111100101","01010111010011101111111111000","00000000100000110110100011001","11111110100001100011101011101","10000010010000111010100011010","10111010010000111000111111011","10111010110011110101111011000","10111010101000001101110001101","10000010011001011110001001111","11111110000011011011001100100"]},"append":{"decoded":"BOXLOG:CMD:APPEND","verified":true,"size":25,"rows":["1111111001011110001111111","1000001001000001101000001","1011101011110011001011101","1011101011101001101011101","1011101001101111101011101","1000001001110100101000001","1111111010101010101111111","0000000001110111100000000","0001101100101001000001100","0011000101110011010101101","1101001110001001010110000","1101110110001000101000100","1110101000001111001010110","1111100100011110001000010","1110001101010001011101011","1001000111010000100000101","1010101010111001111110111","0000000011000010100011010","1111111011100011101011010","1000001001001111100011001","1011101011110110111111100","1011101010100110000100101","1011101000011110101100111","1000001000100010110111010","1111111001100011110101011"]},"cancel":{"decoded":"BOXLOG:CMD:CANCEL","verified":true,"size":25,"rows":["1111111011001111001111111","1000001001010001001000001","1011101011110111001011101","1011101000101100101011101","1011101011110011101011101","1000001001001000101000001","1111111010101010101111111","0000000010111111100000000","0000011001111000101010101","1000010110001100000111101","0011001100011110111110010","1010100011111100111100010","1000011110111011011110110","1101100010111100011000010","1011111001001001111101111","1001010000000010111000101","1001101000100001111110101","0000000010111100100011100","1111111001011111101011010","1000001010110101100011001","1011101000101010111111000","1011101000101000001100101","1011101000100110100110101","1000001000100100000111100","1111111001100101110101011"]}};
+
+    const DEFAULT_CARDS = [
+      { id: "stop", zh: "停止", en: "STOP", cmd: "BOXLOG:CMD:STOP", category: "core", color: "#b91c1c", enabled: true },
+      { id: "abnormal", zh: "异常", en: "ABNORMAL", cmd: "BOXLOG:CMD:FLAG:ABNORMAL", category: "flag", color: "#d97706", enabled: true },
+      { id: "missing", zh: "少件", en: "MISSING", cmd: "BOXLOG:CMD:FLAG:MISSING", category: "flag", color: "#ea580c", enabled: true },
+      { id: "damaged", zh: "破损", en: "DAMAGED", cmd: "BOXLOG:CMD:FLAG:DAMAGED", category: "flag", color: "#c2410c", enabled: true },
+      { id: "wrong", zh: "错发", en: "WRONG", cmd: "BOXLOG:CMD:FLAG:WRONG", category: "flag", color: "#b45309", enabled: true },
+      { id: "append", zh: "续录上一单", en: "APPEND", cmd: "BOXLOG:CMD:APPEND", category: "core", color: "#0369a1", enabled: true },
+      { id: "cancel", zh: "作废重录", en: "CANCEL", cmd: "BOXLOG:CMD:CANCEL", category: "core", color: "#475569", enabled: true }
+    ];
+
+    const PAPER_PRESETS = {
+      "a4-p": { w: 210, h: 297, name: "A4 纵向" },
+      "a4-l": { w: 297, h: 210, name: "A4 横向" },
+      "thermal-130x76": { w: 130, h: 76, name: "热敏 130×76" },
+      "thermal-100x150": { w: 100, h: 150, name: "热敏 100×150" },
+      "thermal-80x80": { w: 80, h: 80, name: "热敏 80×80" },
+      "thermal-70x50": { w: 70, h: 50, name: "热敏 70×50" },
+      "thermal-60x40": { w: 60, h: 40, name: "热敏 60×40" },
+      "a5-p": { w: 148, h: 210, name: "A5 纵向" }
+    };
+
+    const FONT_MAP = {
+      sans: "'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif",
+      heavy: "'Arial Black', 'PingFang SC', 'Microsoft YaHei', sans-serif",
+      serif: "'Songti SC', 'Noto Serif SC', Georgia, serif",
+      mono: "ui-monospace, Consolas, 'Liberation Mono', monospace",
+      round: "'PingFang SC', 'YouYuan', 'Microsoft YaHei', sans-serif"
+    };
+
+    const STORAGE_KEY = "boxlog_cmd_designer_mobile_v1";
+
+    function createDefaultState() {
+      return {
+        preset: "industrial",
+        orient: "horizontal",
+        mode: "combined",
+        paperPreset: "a4-p",
+        paperW: 210,
+        paperH: 297,
+        cols: 2,
+        rows: 4,
+        gap: 6,
+        margin: 10,
+        cutMarks: true,
+        sheetHeader: true,
+        paperBg: "#ffffff",
+        cardBg: "#ffffff",
+        qrFg: "#000000",
+        qrBg: "#ffffff",
+        radius: 4,
+        borderWidth: 0.5,
+        qrScale: 68,
+        qrQuiet: 3,
+        font: "sans",
+        titleSize: 6.5,
+        enSize: 3.0,
+        codeSize: 2.6,
+        padding: 4.0,
+        showLogo: true,
+        showIcon: true,
+        showEn: true,
+        showCmd: true,
+        showHint: true,
+        globalHint: "扫码执行 · 无需手输",
+        zoom: "auto",
+        currentPage: 0,
+        cards: DEFAULT_CARDS.map(c => ({ ...c }))
+      };
+    }
+
+    let state = loadState();
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return createDefaultState();
+        const parsed = JSON.parse(raw);
+        const def = createDefaultState();
+        const mergedCards = (Array.isArray(parsed.cards) ? parsed.cards : def.cards)
+          .filter(c => QR_MATRICES[c.id])
+          .map(c => {
+            const orig = DEFAULT_CARDS.find(d => d.id === c.id);
+            return {
+              ...orig,
+              zh: typeof c.zh === "string" ? c.zh : orig.zh,
+              en: typeof c.en === "string" ? c.en : orig.en,
+              color: typeof c.color === "string" ? c.color : orig.color,
+              enabled: typeof c.enabled === "boolean" ? c.enabled : true,
+              cmd: orig.cmd
+            };
+          });
+        DEFAULT_CARDS.forEach(d => {
+          if (!mergedCards.some(c => c.id === d.id)) mergedCards.push({ ...d });
+        });
+        return { ...def, ...parsed, cards: mergedCards };
+      } catch (e) {
+        return createDefaultState();
+      }
+    }
+
+    function saveState() {
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
+    }
+
+    const BOXLOG_LOGO_DATA_URI = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzNjAgMzYwIj48cGF0aCBkPSJNMTYyLjExNiwzMjYuMDUxbC0xNC4yNzYtNi4yNjctNDcuMTktMjAuNDYzLTI5LjM5Mi0xMi41NjZjLTExLjQ0OC00Ljg5NS0xOS40NTgtMTYuMzgtMTkuNzMxLTI5LjA0OGwtLjI1NC0xMS44MDQtLjAxOS04OC4zMjFjMC00LjUxMi42MTgtOC42NTQsMi4zMTUtMTIuODI0LTMuMTU3LTIuMDgtNS43MTYtNC4zMTEtOC40NzgtNi42MjZsLTE5LjU2Mi0xNi4zOTUtOC40NTctNy4zNzJjLTQuMDczLTMuNTUxLTYuNjM2LTcuODM0LTguMDA5LTEyLjk4OC0yLjU2Mi05LjYxNywyLjg5OS0yMi4wMTYsMTEuNzktMjYuNDM0bDM2LjU1My0xOC4xNjQsMzEuNTc4LTE1LjQ1MiwxNi40MzYtOC4wNjRjMTMuNDk1LTYuNjIxLDI4LjQ2NS0zLjY2NywzOC44NzYsNi42MTYsMi4yMjYsMi4xOTgsNC40NDIsNC4xNTcsNi44NTcsNi4xNTgsMTcuMzEzLTEyLjM1Miw0MC44MDktMTIuMzE4LDU4LjA4Ny4yMzVsOS4yOTEtOC4zNmM2LjEyNi01LjAyNywxMy40NjktOC40NzEsMjEuNjEzLTguMTc4LDQuMjkuMTU1LDguOTg4Ljc4NiwxMi45MjksMi43MDZsNTQuODMzLDI2LjcwOCwzMS43NDIsMTUuNzc2YzcuMTQ4LDMuNTUzLDEwLjkzOCwxMS4yMzIsMTEuNzYzLDE4LjYzMi45MTMsOC4xODctMi41NTgsMTUuOTA1LTguNjA1LDIxLjM2OWwtMTUuMjU1LDEyLjg0Ny0yMC43ODQsMTcuMjA2YzEuODU0LDQuNTksMi4yNyw5LjI0MywyLjI3LDE0LjE5NmwuMDAyLDk1LjE3MmMwLDcuNDY2LTIuNTY2LDEzLjk4OS02Ljk1NywxOS43NTctMy40MjMsNC40OTctNy42NzIsNy41MDEtMTIuODIsOS44NzVsLTcxLjAyNCwzMi43NjQtMjQuNDU1LDExLjEzOGMtMTAuNDY3LDMuMzc2LTIxLjU3MSwyLjg1LTMxLjY2NS0xLjgyN2wtLjAwMi0uMDAyWk0yMTkuMjI3LDg2Ljg2OGMwLTIxLjc1NS0xNy42MzYtMzkuMzkyLTM5LjM5Mi0zOS4zOTJzLTM5LjM5MiwxNy42MzYtMzkuMzkyLDM5LjM5MiwxNy42MzYsMzkuMzkyLDM5LjM5MiwzOS4zOTIsMzkuMzkyLTE3LjYzNiwzOS4zOTItMzkuMzkyWk03OS4xNDksMTM1LjMyNGMuNTg0LDEuMDI1LDEuNDczLDEuNTM0LDIuNTIyLDEuMDc3bDU1LjUyMy0yNC4yYy04LjU4MS0xNC43NTItOS4yNzktMzIuMzgxLTEuODkxLTQ3LjQ4NmwtNi4yNDYtNS41MThjLTUuMTExLTQuNTYxLTkuMTcxLTUuNDIxLTE1LjQ4Mi0yLjI5NGwtNDAuMDYzLDE5Ljg1NC0zOC41OTksMTguNzQ5Yy0uNTk5LjI5MS0xLjEyLjIxMi0xLjE3Ni44OC0uMDQ1LjU0Ni4zMjMuODQ0LjgwNCwxLjE5LDMuODIzLDIuNzU1LDcuMTY0LDUuODM3LDEwLjc5LDguOTI3bDMzLjgyLDI4LjgyMy0uMDAyLS4wMDJaTTMyNi4zMDcsOTcuMDAxYy40ODgtLjQxNS40NzctLjcwNy4zODctMS4wNTktLjA1OC0uMjI4LS4zOTQtLjQwOC0uNzYyLS41ODZsLTMwLjE0MS0xNC41ODUtMTYuNzQ0LTguMDk3LTI3LjgzNi0xMy42NDNjLTMuNTc0LTEuNzUyLTYuODYzLTMuNjIxLTEwLjkwNy0zLjk0NC0zLjEyLjI1My01Ljk0NSwxLjY5OS04LjI2OCwzLjc4OWwtNy4xMTEsNi4xMjhjNy4yNzgsMTUuMTA3LDYuNDI5LDMyLjYtMS45MTcsNDYuOThsNDcuNzEzLDIwLjk5OCw5LjAwOCwzLjY5MSw0Ni41NzktMzkuNjcyaC0uMDAxWk0yNzguNDI0LDI2MS42ODVjMy43MzQtMS43MTksNi4wNzctNS42MjUsNi4wNzYtOS43ODhsLS4wMTktOTQuOTYzYy0uODExLTUuMTAxLTQuMDE4LTguNzQ2LTkuMTE1LTkuMzQ2LTMuNTI5Ljg0NC02Ljc5OSwxLjg4LTEwLjE5NCwzLjM1M2wtNzAuNTI4LDI1Ljk3M2MtOS41NzksMy41MjgtMTkuNjk2LDMuNDUyLTI5LjE2Mi0uMDYybC0zOC44MzEtMTQuNDEzLTQwLjEyMy0xNS4wNThjLTYuNTguMjAyLTEwLjcwOCw1LjI1My0xMC43MSwxMS43MDJsLS4wMjgsOTIuODYzYy0uMzU4LDYuNTgsMy4yOTksMTIuMDczLDkuNjIxLDEzLjg2NWw0Ny4yOTUsMjAuMzcyLDE1LjE2Myw2LjQ3MiwyMC4yNSw4Ljc5M2M4LjU2NiwzLjcyLDEzLjAyNCw1LjAwNCwyMi41NDcuNjIybDg3Ljc1Ny00MC4zODVoLjAwMVoiIGZpbGw9IiMwMDViZjciLz48cGF0aCBkPSJNMjE1LjMwNSwyMzguOTJsLTQzLjk5MywyNS41ODdjLTIuNjMxLDEuNTMtNS41NDMsMi4zNzEtOC4zMSwxLjAyNi0yLjE2Ny0xLjA1NC00LjgxNi0zLjM5NC00LjgyMS02LjM0NWwtLjA5NS01NS42NTRjLjgyNi01LjE4LDUuNzM4LTguMDE2LDEwLjc4My02Ljc0OCw2LjE4NCwzLjA0MSwxMS44NTMsNi42NjMsMTcuODU4LDEwLjE5NGwyOS44ODcsMTcuNTc1YzIuNzIyLDEuNjAxLDMuNjQ5LDQuNzA1LDMuMzM4LDcuNDI4LS4zNTcsMy4xMzEtMS43Niw1LjI2LTQuNjQ2LDYuOTM5di0uMDAyWiIgZmlsbD0iIzAwNWJmNyIvPjxwYXRoIGQ9Ik0yNzguNDI0LDI2MS42ODVsLTg3Ljc1Nyw0MC4zODVjLTkuNTIyLDQuMzgyLTEzLjk4MSwzLjA5Ny0yMi41NDctLjYyMmwtMjAuMjUtOC43OTMtMTUuMTYzLTYuNDcyLTQ3LjI5NS0yMC4zNzJjLTYuMzIyLTEuNzkyLTkuOTc5LTcuMjg1LTkuNjIxLTEzLjg2NWwuMDI4LTkyLjg2M2MuMDAyLTYuNDQ5LDQuMTMtMTEuNTAxLDEwLjcxLTExLjcwMmw0MC4xMjMsMTUuMDU4LDM4LjgzMSwxNC40MTNjOS40NjYsMy41MTQsMTkuNTgyLDMuNTg5LDI5LjE2Mi4wNjJsNzAuNTI4LTI1Ljk3M2MzLjM5NS0xLjQ3NCw2LjY2NS0yLjUwOSwxMC4xOTQtMy4zNTMsNS4wOTcuNiw4LjMwNCw0LjI0NSw5LjExNSw5LjM0NmwuMDE5LDk0Ljk2M2MwLDQuMTY0LTIuMzQyLDguMDctNi4wNzYsOS43ODhoLS4wMDFaTTIxNS4zMDUsMjM4LjkyYzIuODg2LTEuNjc4LDQuMjg5LTMuODA4LDQuNjQ2LTYuOTM5LjMxLTIuNzIyLS42MTctNS44MjctMy4zMzgtNy40MjhsLTI5Ljg4Ny0xNy41NzVjLTYuMDA1LTMuNTMxLTExLjY3NC03LjE1NC0xNy44NTgtMTAuMTk0LTUuMDQ2LTEuMjY4LTkuOTU3LDEuNTY4LTEwLjc4Myw2Ljc0OGwuMDk1LDU1LjY1NGMuMDA1LDIuOTUxLDIuNjU0LDUuMjkxLDQuODIxLDYuMzQ1LDIuNzY3LDEuMzQ2LDUuNjguNTA0LDguMzEtMS4wMjZsNDMuOTkzLTI1LjU4N3YuMDAyWiIgZmlsbD0iI2ZmZiIvPjxwYXRoIGQ9Ik0yMTkuMjI3LDg2Ljg2OGMwLDIxLjc1NS0xNy42MzYsMzkuMzkyLTM5LjM5MiwzOS4zOTJzLTM5LjM5Mi0xNy42MzYtMzkuMzkyLTM5LjM5MiwxNy42MzYtMzkuMzkyLDM5LjM5Mi0zOS4zOTIsMzkuMzkyLDE3LjYzNiwzOS4zOTIsMzkuMzkyWk0yMDUuNzE1LDg2Ljg2NWMwLTE0LjI5My0xMS41ODctMjUuODgxLTI1Ljg4MS0yNS44ODFzLTI1Ljg4MSwxMS41ODctMjUuODgxLDI1Ljg4MSwxMS41ODcsMjUuODgxLDI1Ljg4MSwyNS44ODEsMjUuODgxLTExLjU4NywyNS44ODEtMjUuODgxWiIgZmlsbD0iI2ZmZiIvPjxwYXRoIGQ9Ik0yMDUuNzE1LDg2Ljg2NWMwLDE0LjI5My0xMS41ODcsMjUuODgxLTI1Ljg4MSwyNS44ODFzLTI1Ljg4MS0xMS41ODctMjUuODgxLTI1Ljg4MSwxMS41ODctMjUuODgxLDI1Ljg4MS0yNS44ODEsMjUuODgxLDExLjU4NywyNS44ODEsMjUuODgxWk0xNzguMjg4LDc1LjE3NGMwLTQuMzYzLTMuNTM3LTcuOS03LjktNy45cy03LjksMy41MzctNy45LDcuOSwzLjUzNyw3LjksNy45LDcuOSw3LjktMy41MzcsNy45LTcuOVoiIGZpbGw9IiNmZjY1MTYiLz48Y2lyY2xlIGN4PSIxNzAuMzg4IiBjeT0iNzUuMTc0IiByPSI3LjkiIGZpbGw9IiNmZmYiLz48cGF0aCBkPSJNMzI2LjMwNyw5Ny4wMDFsLTQ2LjU3OSwzOS42NzItOS4wMDgtMy42OTEtNDcuNzEzLTIwLjk5OGM4LjM0Ni0xNC4zOCw5LjE5NS0zMS44NzMsMS45MTctNDYuOThsNy4xMTEtNi4xMjhjMi4zMjQtMi4wOSw1LjE0OS0zLjUzNiw4LjI2OC0zLjc4OSw0LjA0NC4zMjMsNy4zMzMsMi4xOTIsMTAuOTA3LDMuOTQ0bDI3LjgzNiwxMy42NDMsMTYuNzQ0LDguMDk3LDMwLjE0MSwxNC41ODVjLjM2OS4xNzguNzA0LjM1OC43NjIuNTg2LjA5LjM1Mi4xMDEuNjQ0LS4zODcsMS4wNTloLjAwMVoiIGZpbGw9IiNmZmYiLz48cGF0aCBkPSJNNzkuMTQ5LDEzNS4zMjRsLTMzLjgyLTI4LjgyM2MtMy42MjYtMy4wOS02Ljk2Ny02LjE3Mi0xMC43OS04LjkyNy0uNDgtLjM0Ni0uODQ5LS42NDQtLjgwNC0xLjE5LjA1NS0uNjY4LjU3Ni0uNTg4LDEuMTc2LS44OGwzOC41OTktMTguNzQ5LDQwLjA2My0xOS44NTRjNi4zMTEtMy4xMjcsMTAuMzcxLTIuMjY3LDE1LjQ4MiwyLjI5NGw2LjI0Niw1LjUxOGMtNy4zODcsMTUuMTA1LTYuNjksMzIuNzM0LDEuODkxLDQ3LjQ4NmwtNTUuNTIzLDI0LjJjLTEuMDQ5LjQ1Ny0xLjkzOS0uMDUyLTIuNTIyLTEuMDc3bC4wMDIuMDAyWiIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg==";
+    const BOXLOG_LOGO_IMG = new Image();
+    BOXLOG_LOGO_IMG.src = BOXLOG_LOGO_DATA_URI;
+
+    function getLogoSvg(isDark, sizeMm, isThermal) {
+      const paths = isThermal
+        ? `<path d="M162.116,326.051l-14.276-6.267-47.19-20.463-29.392-12.566c-11.448-4.895-19.458-16.38-19.731-29.048l-.254-11.804-.019-88.321c0-4.512.618-8.654,2.315-12.824-3.157-2.08-5.716-4.311-8.478-6.626l-19.562-16.395-8.457-7.372c-4.073-3.551-6.636-7.834-8.009-12.988-2.562-9.617,2.899-22.016,11.79-26.434l36.553-18.164,31.578-15.452,16.436-8.064c13.495-6.621,28.465-3.667,38.876,6.616,2.226,2.198,4.442,4.157,6.857,6.158,17.313-12.352,40.809-12.318,58.087.235l9.291-8.36c6.126-5.027,13.469-8.471,21.613-8.178,4.29.155,8.988.786,12.929,2.706l54.833,26.708,31.742,15.776c7.148,3.553,10.938,11.232,11.763,18.632.913,8.187-2.558,15.905-8.605,21.369l-15.255,12.847-20.784,17.206c1.854,4.59,2.27,9.243,2.27,14.196l.002,95.172c0,7.466-2.566,13.989-6.957,19.757-3.423,4.497-7.672,7.501-12.82,9.875l-71.024,32.764-24.455,11.138c-10.467,3.376-21.571,2.85-31.665-1.827l-.002-.002ZM219.227,86.868c0-21.755-17.636-39.392-39.392-39.392s-39.392,17.636-39.392,39.392,17.636,39.392,39.392,39.392,39.392-17.636,39.392-39.392ZM79.149,135.324c.584,1.025,1.473,1.534,2.522,1.077l55.523-24.2c-8.581-14.752-9.279-32.381-1.891-47.486l-6.246-5.518c-5.111-4.561-9.171-5.421-15.482-2.294l-40.063,19.854-38.599,18.749c-.599.291-1.12.212-1.176.88-.045.546.323.844.804,1.19,3.823,2.755,7.164,5.837,10.79,8.927l33.82,28.823-.002-.002ZM326.307,97.001c.488-.415.477-.707.387-1.059-.058-.228-.394-.408-.762-.586l-30.141-14.585-16.744-8.097-27.836-13.643c-3.574-1.752-6.863-3.621-10.907-3.944-3.12.253-5.945,1.699-8.268,3.789l-7.111,6.128c7.278,15.107,6.429,32.6-1.917,46.98l47.713,20.998,9.008,3.691,46.579-39.672h-.001ZM278.424,261.685c3.734-1.719,6.077-5.625,6.076-9.788l-.019-94.963c-.811-5.101-4.018-8.746-9.115-9.346-3.529.844-6.799,1.88-10.194,3.353l-70.528,25.973c-9.579,3.528-19.696,3.452-29.162-.062l-38.831-14.413-40.123-15.058c-6.58.202-10.708,5.253-10.71,11.702l-.028,92.863c-.358,6.58,3.299,12.073,9.621,13.865l47.295,20.372,15.163,6.472,20.25,8.793c8.566,3.72,13.024,5.004,22.547.622l87.757-40.385h.001Z" fill="#000000"/><path d="M215.305,238.92l-43.993,25.587c-2.631,1.53-5.543,2.371-8.31,1.026-2.167-1.054-4.816-3.394-4.821-6.345l-.095-55.654c.826-5.18,5.738-8.016,10.783-6.748,6.184,3.041,11.853,6.663,17.858,10.194l29.887,17.575c2.722,1.601,3.649,4.705,3.338,7.428-.357,3.131-1.76,5.26-4.646,6.939v-.002Z" fill="#000000"/><path d="M278.424,261.685l-87.757,40.385c-9.522,4.382-13.981,3.097-22.547-.622l-20.25-8.793-15.163-6.472-47.295-20.372c-6.322-1.792-9.979-7.285-9.621-13.865l.028-92.863c.002-6.449,4.13-11.501,10.71-11.702l40.123,15.058,38.831,14.413c9.466,3.514,19.582,3.589,29.162.062l70.528-25.973c3.395-1.474,6.665-2.509,10.194-3.353,5.097.6,8.304,4.245,9.115,9.346l.019,94.963c0,4.164-2.342,8.07-6.076,9.788h-.001ZM215.305,238.92c2.886-1.678,4.289-3.808,4.646-6.939.31-2.722-.617-5.827-3.338-7.428l-29.887-17.575c-6.005-3.531-11.674-7.154-17.858-10.194-5.046-1.268-9.957,1.568-10.783,6.748l.095,55.654c.005,2.951,2.654,5.291,4.821,6.345,2.767,1.346,5.68.504,8.31-1.026l43.993-25.587v.002Z" fill="#fff"/><path d="M219.227,86.868c0,21.755-17.636,39.392-39.392,39.392s-39.392-17.636-39.392-39.392,17.636-39.392,39.392-39.392,39.392,17.636,39.392,39.392ZM205.715,86.865c0-14.293-11.587-25.881-25.881-25.881s-25.881,11.587-25.881,25.881,11.587,25.881,25.881,25.881,25.881-11.587,25.881-25.881Z" fill="#fff"/><path d="M205.715,86.865c0,14.293-11.587,25.881-25.881,25.881s-25.881-11.587-25.881-25.881,11.587-25.881,25.881-25.881,25.881,11.587,25.881,25.881ZM178.288,75.174c0-4.363-3.537-7.9-7.9-7.9s-7.9,3.537-7.9,7.9,3.537,7.9,7.9,7.9,7.9-3.537,7.9-7.9Z" fill="#000000"/><circle cx="170.388" cy="75.174" r="7.9" fill="#fff"/><path d="M326.307,97.001l-46.579,39.672-9.008-3.691-47.713-20.998c8.346-14.38,9.195-31.873,1.917-46.98l7.111-6.128c2.324-2.09,5.149-3.536,8.268-3.789,4.044.323,7.333,2.192,10.907,3.944l27.836,13.643,16.744,8.097,30.141,14.585c.369.178.704.358.762.586.09.352.101.644-.387,1.059h.001Z" fill="#fff"/><path d="M79.149,135.324l-33.82-28.823c-3.626-3.09-6.967-6.172-10.79-8.927-.48-.346-.849-.644-.804-1.19.055-.668.576-.588,1.176-.88l38.599-18.749,40.063-19.854c6.311-3.127,10.371-2.267,15.482,2.294l6.246,5.518c-7.387,15.105-6.69,32.734,1.891,47.486l-55.523,24.2c-1.049.457-1.939-.052-2.522-1.077l.002.002Z" fill="#fff"/>`
+        : `<path d="M162.116,326.051l-14.276-6.267-47.19-20.463-29.392-12.566c-11.448-4.895-19.458-16.38-19.731-29.048l-.254-11.804-.019-88.321c0-4.512.618-8.654,2.315-12.824-3.157-2.08-5.716-4.311-8.478-6.626l-19.562-16.395-8.457-7.372c-4.073-3.551-6.636-7.834-8.009-12.988-2.562-9.617,2.899-22.016,11.79-26.434l36.553-18.164,31.578-15.452,16.436-8.064c13.495-6.621,28.465-3.667,38.876,6.616,2.226,2.198,4.442,4.157,6.857,6.158,17.313-12.352,40.809-12.318,58.087.235l9.291-8.36c6.126-5.027,13.469-8.471,21.613-8.178,4.29.155,8.988.786,12.929,2.706l54.833,26.708,31.742,15.776c7.148,3.553,10.938,11.232,11.763,18.632.913,8.187-2.558,15.905-8.605,21.369l-15.255,12.847-20.784,17.206c1.854,4.59,2.27,9.243,2.27,14.196l.002,95.172c0,7.466-2.566,13.989-6.957,19.757-3.423,4.497-7.672,7.501-12.82,9.875l-71.024,32.764-24.455,11.138c-10.467,3.376-21.571,2.85-31.665-1.827l-.002-.002ZM219.227,86.868c0-21.755-17.636-39.392-39.392-39.392s-39.392,17.636-39.392,39.392,17.636,39.392,39.392,39.392,39.392-17.636,39.392-39.392ZM79.149,135.324c.584,1.025,1.473,1.534,2.522,1.077l55.523-24.2c-8.581-14.752-9.279-32.381-1.891-47.486l-6.246-5.518c-5.111-4.561-9.171-5.421-15.482-2.294l-40.063,19.854-38.599,18.749c-.599.291-1.12.212-1.176.88-.045.546.323.844.804,1.19,3.823,2.755,7.164,5.837,10.79,8.927l33.82,28.823-.002-.002ZM326.307,97.001c.488-.415.477-.707.387-1.059-.058-.228-.394-.408-.762-.586l-30.141-14.585-16.744-8.097-27.836-13.643c-3.574-1.752-6.863-3.621-10.907-3.944-3.12.253-5.945,1.699-8.268,3.789l-7.111,6.128c7.278,15.107,6.429,32.6-1.917,46.98l47.713,20.998,9.008,3.691,46.579-39.672h-.001ZM278.424,261.685c3.734-1.719,6.077-5.625,6.076-9.788l-.019-94.963c-.811-5.101-4.018-8.746-9.115-9.346-3.529.844-6.799,1.88-10.194,3.353l-70.528,25.973c-9.579,3.528-19.696,3.452-29.162-.062l-38.831-14.413-40.123-15.058c-6.58.202-10.708,5.253-10.71,11.702l-.028,92.863c-.358,6.58,3.299,12.073,9.621,13.865l47.295,20.372,15.163,6.472,20.25,8.793c8.566,3.72,13.024,5.004,22.547.622l87.757-40.385h.001Z" fill="#005bf7"/><path d="M215.305,238.92l-43.993,25.587c-2.631,1.53-5.543,2.371-8.31,1.026-2.167-1.054-4.816-3.394-4.821-6.345l-.095-55.654c.826-5.18,5.738-8.016,10.783-6.748,6.184,3.041,11.853,6.663,17.858,10.194l29.887,17.575c2.722,1.601,3.649,4.705,3.338,7.428-.357,3.131-1.76,5.26-4.646,6.939v-.002Z" fill="#005bf7"/><path d="M278.424,261.685l-87.757,40.385c-9.522,4.382-13.981,3.097-22.547-.622l-20.25-8.793-15.163-6.472-47.295-20.372c-6.322-1.792-9.979-7.285-9.621-13.865l.028-92.863c.002-6.449,4.13-11.501,10.71-11.702l40.123,15.058,38.831,14.413c9.466,3.514,19.582,3.589,29.162.062l70.528-25.973c3.395-1.474,6.665-2.509,10.194-3.353,5.097.6,8.304,4.245,9.115,9.346l.019,94.963c0,4.164-2.342,8.07-6.076,9.788h-.001ZM215.305,238.92c2.886-1.678,4.289-3.808,4.646-6.939.31-2.722-.617-5.827-3.338-7.428l-29.887-17.575c-6.005-3.531-11.674-7.154-17.858-10.194-5.046-1.268-9.957,1.568-10.783,6.748l.095,55.654c.005,2.951,2.654,5.291,4.821,6.345,2.767,1.346,5.68.504,8.31-1.026l43.993-25.587v.002Z" fill="#fff"/><path d="M219.227,86.868c0,21.755-17.636,39.392-39.392,39.392s-39.392-17.636-39.392-39.392,17.636-39.392,39.392-39.392,39.392,17.636,39.392,39.392ZM205.715,86.865c0-14.293-11.587-25.881-25.881-25.881s-25.881,11.587-25.881,25.881,11.587,25.881,25.881,25.881,25.881-11.587,25.881-25.881Z" fill="#fff"/><path d="M205.715,86.865c0,14.293-11.587,25.881-25.881,25.881s-25.881-11.587-25.881-25.881,11.587-25.881,25.881-25.881,25.881,11.587,25.881,25.881ZM178.288,75.174c0-4.363-3.537-7.9-7.9-7.9s-7.9,3.537-7.9,7.9,3.537,7.9,7.9,7.9,7.9-3.537,7.9-7.9Z" fill="#ff6516"/><circle cx="170.388" cy="75.174" r="7.9" fill="#fff"/><path d="M326.307,97.001l-46.579,39.672-9.008-3.691-47.713-20.998c8.346-14.38,9.195-31.873,1.917-46.98l7.111-6.128c2.324-2.09,5.149-3.536,8.268-3.789,4.044.323,7.333,2.192,10.907,3.944l27.836,13.643,16.744,8.097,30.141,14.585c.369.178.704.358.762.586.09.352.101.644-.387,1.059h.001Z" fill="#fff"/><path d="M79.149,135.324l-33.82-28.823c-3.626-3.09-6.967-6.172-10.79-8.927-.48-.346-.849-.644-.804-1.19.055-.668.576-.588,1.176-.88l38.599-18.749,40.063-19.854c6.311-3.127,10.371-2.267,15.482,2.294l6.246,5.518c-7.387,15.105-6.69,32.734,1.891,47.486l-55.523,24.2c-1.049.457-1.939-.052-2.522-1.077l.002.002Z" fill="#fff"/>`;
+      const badgeStyle = isDark
+        ? "flex-shrink:0;background:#ffffff;border-radius:0.8mm;padding:0.25mm;"
+        : "flex-shrink:0;";
+      return `<svg width="${sizeMm}mm" height="${sizeMm}mm" viewBox="0 0 360 360" xmlns="http://www.w3.org/2000/svg" style="${badgeStyle}">${paths}</svg>`;
+    }
+
+    function getCardIconSvg(id, color, sizeMm) {
+      const s = `width="${sizeMm}mm" height="${sizeMm}mm" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"`;
+      switch (id) {
+        case "stop": return `<svg ${s}><rect x="5" y="5" width="14" height="14" rx="2.5" fill="${color}" stroke="none"/></svg>`;
+        case "abnormal": return `<svg ${s}><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`;
+        case "missing": return `<svg ${s}><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><line x1="9" y1="12" x2="15" y2="12"/></svg>`;
+        case "damaged": return `<svg ${s}><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>`;
+        case "wrong": return `<svg ${s}><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>`;
+        case "append": return `<svg ${s}><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>`;
+        case "cancel": return `<svg ${s}><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/></svg>`;
+        default: return "";
+      }
+    }
+
+    function buildQrSvg(cardId, fg, bg, quiet) {
+      const mat = QR_MATRICES[cardId];
+      if (!mat) return "";
+      const n = mat.size;
+      const total = n + quiet * 2;
+      let d = "";
+      for (let r = 0; r < n; r++) {
+        const row = mat.rows[r];
+        let c = 0;
+        while (c < n) {
+          if (row[c] === "1") {
+            let start = c;
+            while (c < n && row[c] === "1") c++;
+            d += `M${start + quiet},${r + quiet}h${c - start}v1h-${c - start}z`;
+          } else c++;
+        }
+      }
+      return `<svg class="qr-svg" viewBox="0 0 ${total} ${total}" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges"><rect width="${total}" height="${total}" fill="${bg}"/><path d="${d}" fill="${fg}"/></svg>`;
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function renderCardHtml(card, cellW, cellH) {
+      const p = state.preset;
+      const fontStack = FONT_MAP[state.font] || FONT_MAP.sans;
+      const isHorizontal = state.orient === "horizontal";
+      const minDim = Math.min(cellW, cellH);
+      const autoScale = minDim < 55 ? Math.max(0.55, minDim / 65) : 1;
+
+      const titleMm = (state.titleSize * autoScale).toFixed(2);
+      const enMm = (state.enSize * autoScale).toFixed(2);
+      const codeMm = (state.codeSize * autoScale).toFixed(2);
+      const padMm = (state.padding * autoScale).toFixed(2);
+      const radMm = (state.radius * (minDim < 55 ? 0.65 : 1)).toFixed(2);
+      const iconMm = (state.titleSize * 0.92 * autoScale).toFixed(2);
+
+      const availW = Math.max(12, cellW - state.padding * 2 * autoScale);
+      const availH = Math.max(12, cellH - state.padding * 2 * autoScale);
+      let qrMm;
+      if (isHorizontal) {
+        qrMm = Math.min(availH * 0.88, availW * (state.qrScale / 100) * 0.72);
+      } else {
+        const reservedTextH = (state.titleSize * 2.1 + (state.showCmd ? state.codeSize * 1.6 : 0) + (state.showHint ? state.codeSize * 1.5 : 0)) * autoScale + 4;
+        qrMm = Math.min(availW * (state.qrScale / 100), Math.max(12, availH - reservedTextH));
+      }
+      qrMm = Math.max(12, qrMm);
+
+      const accent = p === "thermal" ? "#000000" : card.color;
+      let bgStyle = "", borderStyle = "", headerBg = "transparent", titleColor = "#0f172a";
+      let enBg = "transparent", enColor = "#64748b", cmdColor = "#334155", hintColor = "#64748b";
+      let topBarHtml = "", isDarkSurface = false;
+
+      if (p === "industrial") {
+        bgStyle = `background:${state.cardBg};`;
+        borderStyle = `border:${state.borderWidth}mm solid #cbd5e1;`;
+        enBg = `${accent}18`; enColor = accent; cmdColor = "#1e293b";
+        topBarHtml = `<div style="position:absolute;top:0;left:0;right:0;height:${Math.max(2, 3.2 * autoScale).toFixed(2)}mm;background:${accent};"></div>`;
+      } else if (p === "fullcolor") {
+        bgStyle = `background:${accent};`;
+        borderStyle = state.borderWidth > 0 ? `border:${state.borderWidth}mm solid rgba(255,255,255,0.22);` : "";
+        titleColor = "#ffffff"; enBg = "rgba(255,255,255,0.18)"; enColor = "#ffffff";
+        cmdColor = "rgba(255,255,255,0.95)"; hintColor = "rgba(255,255,255,0.78)";
+        isDarkSurface = true;
+      } else if (p === "thermal") {
+        bgStyle = `background:#ffffff;`;
+        borderStyle = `border:${Math.max(0.45, state.borderWidth)}mm solid #000000;`;
+        headerBg = "#000000"; titleColor = "#ffffff"; enBg = "#ffffff"; enColor = "#000000";
+        cmdColor = "#000000"; hintColor = "#111111";
+      } else if (p === "darktech") {
+        bgStyle = `background:#0f172a;`;
+        borderStyle = `border:${Math.max(0.35, state.borderWidth)}mm solid #334155;`;
+        titleColor = "#f8fafc"; enBg = `${accent}33`; enColor = "#f8fafc";
+        cmdColor = "#cbd5e1"; hintColor = "#94a3b8";
+        topBarHtml = `<div style="position:absolute;top:0;left:0;right:0;height:${Math.max(1.8, 2.8 * autoScale).toFixed(2)}mm;background:${accent};"></div>`;
+        isDarkSurface = true;
+      }
+
+      const qrSvg = buildQrSvg(card.id, state.qrFg, state.qrBg, state.qrQuiet);
+      const qrTileStyle = `width:${qrMm.toFixed(2)}mm;height:${qrMm.toFixed(2)}mm;background:${state.qrBg};border-radius:${Math.min(3, state.radius * 0.5).toFixed(2)}mm;overflow:hidden;flex-shrink:0;${p === "industrial" ? "border:0.35mm solid #e2e8f0;" : p === "thermal" ? "border:0.3mm solid #000;" : "box-shadow:0 1.5mm 4mm rgba(0,0,0,0.18);"}`;
+      const iconHtml = state.showIcon ? getCardIconSvg(card.id, p === "thermal" || p === "fullcolor" ? "#ffffff" : accent, iconMm) : "";
+      const enHtml = state.showEn ? `<span style="font-size:${enMm}mm;font-weight:700;letter-spacing:0.08em;padding:0.6mm 1.8mm;border-radius:1.2mm;background:${enBg};color:${enColor};line-height:1.15;white-space:nowrap;">${escapeHtml(card.en)}</span>` : "";
+      const logoHtml = state.showLogo ? `<span style="display:inline-flex;align-items:center;gap:1mm;font-size:${(state.codeSize * 0.85 * autoScale).toFixed(2)}mm;font-weight:700;color:${isDarkSurface ? "#94a3b8" : (p === "thermal" ? "#000" : "#64748b")};">${getLogoSvg(isDarkSurface, (state.codeSize * 1.45 * autoScale).toFixed(2), p === "thermal")}BOXLOG</span>` : "";
+      const cmdHtml = state.showCmd ? `<div style="font-family:${FONT_MAP.mono};font-size:${codeMm}mm;font-weight:700;color:${cmdColor};line-height:1.25;word-break:break-all;">${escapeHtml(card.cmd)}</div>` : "";
+      const hintHtml = state.showHint && state.globalHint.trim() ? `<div style="font-size:${(state.codeSize * 0.9 * autoScale).toFixed(2)}mm;color:${hintColor};line-height:1.25;">${escapeHtml(state.globalHint)}</div>` : "";
+      const cutClass = state.cutMarks ? " cut-marks" : "";
+
+      if (isHorizontal) {
+        return `<div class="cmd-card${cutClass}" style="${bgStyle}${borderStyle}border-radius:${radMm}mm;font-family:${fontStack};flex-direction:row;align-items:center;padding:${padMm}mm;gap:${(padMm * 1.15).toFixed(2)}mm;${p === "industrial" || p === "darktech" ? `padding-top:${(parseFloat(padMm) + 1.5).toFixed(2)}mm;` : ""}">
+          ${topBarHtml}
+          <div style="${qrTileStyle}">${qrSvg}</div>
+          <div style="flex:1;min-width:0;height:100%;display:flex;flex-direction:column;justify-content:space-between;padding:0.5mm 0;">
+            <div style="display:flex;flex-direction:column;gap:1.2mm;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:1.5mm;">${enHtml}${logoHtml}</div>
+              <div style="display:flex;align-items:center;gap:1.6mm;${p === "thermal" ? "background:#000;padding:1mm 2mm;border-radius:1mm;" : ""}">
+                ${iconHtml}
+                <span style="font-size:${titleMm}mm;font-weight:900;color:${titleColor};line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(card.zh)}</span>
+              </div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:0.8mm;border-top:${isDarkSurface ? "0.25mm solid rgba(255,255,255,0.16)" : (p === "thermal" ? "0.3mm solid #000" : "0.25mm solid #e2e8f0")};padding-top:1.4mm;">
+              ${cmdHtml}${hintHtml}
+            </div>
+          </div>
+        </div>`;
+      }
+
+      const headerBandStyle = p === "thermal"
+        ? `background:${headerBg};padding:${(padMm * 0.75).toFixed(2)}mm ${padMm}mm;display:flex;align-items:center;justify-content:space-between;gap:2mm;`
+        : `padding:${(parseFloat(padMm) + (p === "industrial" || p === "darktech" ? 2.2 : 0)).toFixed(2)}mm ${padMm}mm 0 ${padMm}mm;display:flex;align-items:center;justify-content:space-between;gap:2mm;`;
+
+      return `<div class="cmd-card${cutClass}" style="${bgStyle}${borderStyle}border-radius:${radMm}mm;font-family:${fontStack};flex-direction:column;justify-content:space-between;">
+        ${topBarHtml}
+        <div style="${headerBandStyle}">
+          <div style="display:flex;align-items:center;gap:1.6mm;min-width:0;">${iconHtml}<span style="font-size:${titleMm}mm;font-weight:900;color:${titleColor};line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(card.zh)}</span></div>
+          ${enHtml}
+        </div>
+        <div style="flex:1;display:flex;align-items:center;justify-content:center;padding:${(padMm * 0.6).toFixed(2)}mm ${padMm}mm;min-height:0;">
+          <div style="${qrTileStyle}">${qrSvg}</div>
+        </div>
+        <div style="padding:0 ${padMm}mm ${padMm}mm ${padMm}mm;display:flex;flex-direction:column;align-items:center;text-align:center;gap:0.7mm;">
+          ${cmdHtml}
+          <div style="display:flex;align-items:center;justify-content:center;gap:2mm;flex-wrap:wrap;">${hintHtml}${logoHtml}</div>
+        </div>
+      </div>`;
+    }
+
+    function getPagesPlan() {
+      const activeCards = state.cards.filter(c => c.enabled);
+      if (activeCards.length === 0) return [];
+      if (state.mode === "split") return activeCards.map(c => [c]);
+      const perPage = Math.max(1, state.cols * state.rows);
+      const pages = [];
+      for (let i = 0; i < activeCards.length; i += perPage) pages.push(activeCards.slice(i, i + perPage));
+      return pages;
+    }
+
+    function updatePrintPageRule() {
+      document.getElementById("dynamic-page-style").textContent = `@page { size: ${state.paperW}mm ${state.paperH}mm; margin: 0; }`;
+    }
+
+    function computeAutoScale() {
+      const scrollEl = document.getElementById("preview-scroll");
+      const availW = Math.max(180, scrollEl.clientWidth - 28);
+      const availH = Math.max(140, scrollEl.clientHeight - 28);
+      const sheetPxW = state.paperW * 3.7795;
+      const sheetPxH = state.paperH * 3.7795;
+      return Math.max(0.18, Math.min(1.0, availW / sheetPxW, availH / sheetPxH));
+    }
+
+    function renderSheets() {
+      updatePrintPageRule();
+      const container = document.getElementById("sheets-container");
+      const pages = getPagesPlan();
+      const pager = document.getElementById("pager-bar");
+      const activeCount = state.cards.filter(c => c.enabled).length;
+
+      if (state.currentPage >= pages.length) state.currentPage = Math.max(0, pages.length - 1);
+
+      const presetLabel = PAPER_PRESETS[state.paperPreset] ? PAPER_PRESETS[state.paperPreset].name : `${state.paperW}×${state.paperH}mm`;
+      document.getElementById("status-summary").textContent = `${presetLabel} · ${pages.length}页 / ${activeCount}码`;
+
+      if (pages.length === 0) {
+        pager.classList.add("hidden");
+        container.innerHTML = `<div style="padding:28px;text-align:center;color:#94a3b8;">尚未勾选任何指令卡，请到「单卡」勾选</div>`;
+        return;
+      }
+
+      if (pages.length > 1) {
+        pager.classList.remove("hidden");
+        document.getElementById("val-page-indicator").textContent = `${state.currentPage + 1} / ${pages.length}`;
+      } else {
+        pager.classList.add("hidden");
+      }
+
+      const scale = state.zoom === "auto" ? computeAutoScale() : state.zoom;
+      document.getElementById("val-zoom").textContent = `${Math.round(scale * 100)}%`;
+
+      const cols = state.mode === "split" ? 1 : state.cols;
+      const rows = state.mode === "split" ? 1 : state.rows;
+      const gap = state.mode === "split" ? 0 : state.gap;
+      const showHeader = state.mode === "combined" && state.sheetHeader && state.paperH >= 120;
+      const headerH = showHeader ? 9 : 0;
+
+      const innerW = Math.max(20, state.paperW - state.margin * 2);
+      const innerH = Math.max(20, state.paperH - state.margin * 2 - headerH);
+      const cellW = (innerW - gap * (cols - 1)) / cols;
+      const cellH = (innerH - gap * (rows - 1)) / rows;
+
+      const scaledW = Math.round(state.paperW * 3.7795 * scale);
+      const scaledH = Math.round(state.paperH * 3.7795 * scale);
+
+      container.innerHTML = pages.map((pageCards, pageIdx) => {
+        const hiddenClass = pageIdx === state.currentPage ? "" : " screen-hidden";
+        const displayStyle = pageIdx === state.currentPage ? "" : "display:none;";
+        const headerHtml = showHeader
+          ? `<div style="height:${headerH}mm;display:flex;align-items:center;justify-content:space-between;padding-bottom:2mm;margin-bottom:1.5mm;border-bottom:0.3mm solid #e2e8f0;font-family:${FONT_MAP[state.font]};">
+               <div style="display:flex;align-items:center;gap:2mm;">${getLogoSvg(false, 5.8, state.preset === "thermal")}<span style="font-size:3.6mm;font-weight:800;color:#0f172a;">开箱录 BOXLOG · 扫码指令卡</span></div>
+               <span style="font-size:2.6mm;color:#64748b;font-family:${FONT_MAP.mono};">第 ${pageIdx + 1}/${pages.length} 页 · ${state.paperW}×${state.paperH}mm</span>
+             </div>` : "";
+        const cardsHtml = pageCards.map(card => renderCardHtml(card, cellW, cellH)).join("");
+        return `<div class="sheet-block${hiddenClass}" style="${displayStyle}">
+          <div class="sheet-scale-outer" style="width:${scaledW}px;height:${scaledH}px;">
+            <div class="sheet-scale-box" style="width:${state.paperW}mm;height:${state.paperH}mm;transform:scale(${scale});">
+              <div class="print-sheet" style="width:${state.paperW}mm;height:${state.paperH}mm;background:${state.paperBg};padding:${state.margin}mm;">
+                ${headerHtml}
+                <div class="cards-grid" style="grid-template-columns:repeat(${cols}, 1fr);grid-template-rows:repeat(${rows}, 1fr);gap:${gap}mm;">${cardsHtml}</div>
+              </div>
+            </div>
+          </div>
+        </div>`;
+      }).join("");
+    }
+
+    function drawRoundRect(ctx, x, y, w, h, r) {
+      const rr = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + rr, y);
+      ctx.arcTo(x + w, y, x + w, y + h, rr);
+      ctx.arcTo(x + w, y + h, x, y + h, rr);
+      ctx.arcTo(x, y + h, x, y, rr);
+      ctx.arcTo(x, y, x + w, y, rr);
+      ctx.closePath();
+    }
+
+    function exportPageAsPng(pageIdx) {
+      const pages = getPagesPlan();
+      if (!pages[pageIdx]) return;
+      const pageCards = pages[pageIdx];
+      const maxDimMm = Math.max(state.paperW, state.paperH);
+      const pxPerMm = Math.min(11.811, 3600 / maxDimMm);
+      const mm = v => v * pxPerMm;
+
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(mm(state.paperW));
+      canvas.height = Math.round(mm(state.paperH));
+      const ctx = canvas.getContext("2d");
+
+      ctx.fillStyle = state.paperBg;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const cols = state.mode === "split" ? 1 : state.cols;
+      const rows = state.mode === "split" ? 1 : state.rows;
+      const gap = state.mode === "split" ? 0 : state.gap;
+      const showHeader = state.mode === "combined" && state.sheetHeader && state.paperH >= 120;
+      const headerH = showHeader ? 9 : 0;
+
+      if (showHeader) {
+        let headerTextX = mm(state.margin);
+        if (BOXLOG_LOGO_IMG.complete && BOXLOG_LOGO_IMG.naturalWidth > 0) {
+          const logoPx = mm(5.6);
+          ctx.drawImage(BOXLOG_LOGO_IMG, mm(state.margin), mm(state.margin + 0.7), logoPx, logoPx);
+          headerTextX += logoPx + mm(1.8);
+        }
+        ctx.fillStyle = "#0f172a";
+        ctx.font = `800 ${mm(3.6)}px ${FONT_MAP[state.font]}`;
+        ctx.textBaseline = "middle"; ctx.textAlign = "left";
+        ctx.fillText("开箱录 BOXLOG · 扫码指令卡", headerTextX, mm(state.margin + 3.5));
+        ctx.fillStyle = "#64748b";
+        ctx.font = `500 ${mm(2.6)}px monospace`; ctx.textAlign = "right";
+        ctx.fillText(`第 ${pageIdx + 1}/${pages.length} 页 · ${state.paperW}×${state.paperH}mm`, mm(state.paperW - state.margin), mm(state.margin + 3.5));
+      }
+
+      const innerW = Math.max(20, state.paperW - state.margin * 2);
+      const innerH = Math.max(20, state.paperH - state.margin * 2 - headerH);
+      const cellW = (innerW - gap * (cols - 1)) / cols;
+      const cellH = (innerH - gap * (rows - 1)) / rows;
+      const minDim = Math.min(cellW, cellH);
+      const autoScale = minDim < 55 ? Math.max(0.55, minDim / 65) : 1;
+
+      pageCards.forEach((card, i) => {
+        const r = Math.floor(i / cols), c = i % cols;
+        const x = mm(state.margin + c * (cellW + gap));
+        const y = mm(state.margin + headerH + r * (cellH + gap));
+        const w = mm(cellW), h = mm(cellH);
+        const rad = mm(state.radius * (minDim < 55 ? 0.65 : 1));
+        const pad = mm(state.padding * autoScale);
+        const p = state.preset;
+        const accent = p === "thermal" ? "#000000" : card.color;
+
+        ctx.save();
+        drawRoundRect(ctx, x, y, w, h, rad);
+        ctx.fillStyle = p === "fullcolor" ? accent : (p === "darktech" ? "#0f172a" : (p === "thermal" ? "#ffffff" : state.cardBg));
+        ctx.fill();
+        ctx.clip();
+
+        if (p === "industrial" || p === "darktech") {
+          ctx.fillStyle = accent;
+          ctx.fillRect(x, y, w, mm(Math.max(2, 3.2 * autoScale)));
+        }
+
+        const titlePx = mm(state.titleSize * autoScale);
+        const enPx = mm(state.enSize * autoScale);
+        const codePx = mm(state.codeSize * autoScale);
+        const isHorizontal = state.orient === "horizontal";
+        const titleColor = (p === "fullcolor" || p === "thermal" || p === "darktech") ? "#ffffff" : "#0f172a";
+        const cmdColor = p === "fullcolor" ? "#ffffff" : (p === "darktech" ? "#cbd5e1" : (p === "thermal" ? "#000000" : "#1e293b"));
+        const hintColor = p === "fullcolor" ? "rgba(255,255,255,0.8)" : (p === "darktech" ? "#94a3b8" : "#64748b");
+
+        const availW = Math.max(12, cellW - state.padding * 2 * autoScale);
+        const availH = Math.max(12, cellH - state.padding * 2 * autoScale);
+        const qrMm = Math.max(12, isHorizontal
+          ? Math.min(availH * 0.88, availW * (state.qrScale / 100) * 0.72)
+          : Math.min(availW * (state.qrScale / 100), Math.max(12, availH - (state.titleSize * 2.1 + 6) * autoScale)));
+        const qrPx = mm(qrMm);
+
+        function paintQr(qx, qy, qSize) {
+          const mat = QR_MATRICES[card.id];
+          const n = mat.size, quiet = state.qrQuiet, mod = qSize / (n + quiet * 2);
+          ctx.fillStyle = state.qrBg; ctx.fillRect(qx, qy, qSize, qSize);
+          ctx.fillStyle = state.qrFg;
+          for (let mr = 0; mr < n; mr++) {
+            const row = mat.rows[mr];
+            for (let mc = 0; mc < n; mc++) {
+              if (row[mc] === "1") ctx.fillRect(Math.floor(qx + (mc + quiet) * mod), Math.floor(qy + (mr + quiet) * mod), Math.ceil(mod), Math.ceil(mod));
+            }
+          }
+        }
+
+        if (isHorizontal) {
+          const qx = x + pad, qy = y + (h - qrPx) / 2 + (p === "industrial" || p === "darktech" ? mm(1) : 0);
+          paintQr(qx, qy, qrPx);
+          const tx = qx + qrPx + pad * 1.15;
+          let ty = y + pad + (p === "industrial" || p === "darktech" ? mm(2.5) : 0);
+          if (state.showEn) {
+            ctx.fillStyle = p === "fullcolor" ? "#ffffff" : accent;
+            ctx.font = `700 ${enPx}px ${FONT_MAP[state.font]}`; ctx.textAlign = "left"; ctx.textBaseline = "top";
+            ctx.fillText(card.en, tx, ty); ty += enPx * 1.6;
+          }
+          ctx.fillStyle = p === "thermal" ? "#000000" : titleColor;
+          ctx.font = `900 ${titlePx}px ${FONT_MAP[state.font]}`; ctx.textAlign = "left"; ctx.textBaseline = "top";
+          ctx.fillText(card.zh, tx, ty);
+          let by = y + h - pad;
+          if (state.showHint && state.globalHint.trim()) {
+            ctx.fillStyle = hintColor; ctx.font = `500 ${codePx * 0.9}px ${FONT_MAP[state.font]}`; ctx.textBaseline = "bottom";
+            ctx.fillText(state.globalHint, tx, by); by -= codePx * 1.4;
+          }
+          if (state.showCmd) {
+            ctx.fillStyle = cmdColor; ctx.font = `700 ${codePx}px monospace`; ctx.textBaseline = "bottom";
+            ctx.fillText(card.cmd, tx, by);
+          }
+        } else {
+          const topOffset = (p === "industrial" || p === "darktech") ? mm(2.5) : 0;
+          if (p === "thermal") { ctx.fillStyle = "#000000"; ctx.fillRect(x, y, w, pad * 1.5 + titlePx); }
+          ctx.fillStyle = titleColor; ctx.font = `900 ${titlePx}px ${FONT_MAP[state.font]}`;
+          ctx.textAlign = "left"; ctx.textBaseline = "middle";
+          const headerMidY = y + topOffset + pad * 0.8 + titlePx * 0.55;
+          ctx.fillText(card.zh, x + pad, headerMidY);
+          if (state.showEn) {
+            ctx.fillStyle = p === "thermal" || p === "fullcolor" ? "#ffffff" : accent;
+            ctx.font = `700 ${enPx}px ${FONT_MAP[state.font]}`; ctx.textAlign = "right";
+            ctx.fillText(card.en, x + w - pad, headerMidY);
+          }
+          const headerBottom = headerMidY + titlePx * 0.7;
+          const footerH = pad + (state.showCmd ? codePx * 1.5 : 0) + (state.showHint ? codePx * 1.4 : 0);
+          paintQr(x + (w - qrPx) / 2, headerBottom + ((y + h - footerH - headerBottom) - qrPx) / 2, qrPx);
+          let by = y + h - pad * 0.85;
+          ctx.textAlign = "center"; ctx.textBaseline = "bottom";
+          if (state.showHint && state.globalHint.trim()) {
+            ctx.fillStyle = hintColor; ctx.font = `500 ${codePx * 0.9}px ${FONT_MAP[state.font]}`;
+            ctx.fillText(state.globalHint, x + w / 2, by); by -= codePx * 1.35;
+          }
+          if (state.showCmd) {
+            ctx.fillStyle = cmdColor; ctx.font = `700 ${codePx}px monospace`;
+            ctx.fillText(card.cmd, x + w / 2, by);
+          }
+        }
+        ctx.restore();
+      });
+
+      const suffix = state.mode === "split" ? pageCards[0].id : `page-${pageIdx + 1}`;
+      const filename = `BOXLOG-command-cards-${suffix}.png`;
+      const dataUrl = canvas.toDataURL("image/png");
+
+      if (window.BoxLogBridge && typeof window.BoxLogBridge.savePng === "function") {
+        window.BoxLogBridge.savePng(dataUrl, filename);
+        showToast("正在保存并准备分享 PNG…");
+      } else {
+        const link = document.createElement("a");
+        link.download = filename;
+        link.href = dataUrl;
+        link.click();
+        showToast(`已导出：${filename}`);
+      }
+    }
+
+    function renderCardsEditor() {
+      const list = document.getElementById("cards-editor-list");
+      list.innerHTML = state.cards.map((card, idx) => `
+        <div class="card-item${card.enabled ? "" : " disabled"}">
+          <div class="card-item-head">
+            <label class="card-item-left">
+              <input type="checkbox" data-card-toggle="${card.id}" ${card.enabled ? "checked" : ""} />
+              <span class="dot" style="background:${card.color};"></span>
+              <strong style="font-size:13px;">${escapeHtml(card.zh)}</strong>
+              <span style="font-size:11px;color:var(--muted);font-family:monospace;">${escapeHtml(card.en)}</span>
+            </label>
+            <div class="card-item-right">
+              <button type="button" data-move-up="${idx}" class="btn btn-sm" ${idx === 0 ? "disabled" : ""}>↑</button>
+              <button type="button" data-move-down="${idx}" class="btn btn-sm" ${idx === state.cards.length - 1 ? "disabled" : ""}>↓</button>
+              <input type="color" data-card-color="${card.id}" value="${card.color}" />
+            </div>
+          </div>
+          <div class="grid-2">
+            <input type="text" data-card-zh="${card.id}" value="${escapeHtml(card.zh)}" placeholder="中文标题" />
+            <input type="text" data-card-en="${card.id}" value="${escapeHtml(card.en)}" placeholder="英文标签" />
+          </div>
+          <div class="cmd-locked"><span>${escapeHtml(card.cmd)}</span><span style="color:#34d399;">已锁定</span></div>
+        </div>
+      `).join("");
+
+      list.querySelectorAll("[data-card-toggle]").forEach(el => el.addEventListener("change", () => {
+        const c = state.cards.find(x => x.id === el.getAttribute("data-card-toggle"));
+        if (c) { c.enabled = el.checked; saveState(); renderCardsEditor(); renderSheets(); }
+      }));
+      list.querySelectorAll("[data-card-color]").forEach(el => el.addEventListener("input", () => {
+        const c = state.cards.find(x => x.id === el.getAttribute("data-card-color"));
+        if (c) { c.color = el.value; saveState(); renderSheets(); }
+      }));
+      list.querySelectorAll("[data-card-zh]").forEach(el => el.addEventListener("input", () => {
+        const c = state.cards.find(x => x.id === el.getAttribute("data-card-zh"));
+        if (c) { c.zh = el.value; saveState(); renderSheets(); }
+      }));
+      list.querySelectorAll("[data-card-en]").forEach(el => el.addEventListener("input", () => {
+        const c = state.cards.find(x => x.id === el.getAttribute("data-card-en"));
+        if (c) { c.en = el.value; saveState(); renderSheets(); }
+      }));
+      list.querySelectorAll("[data-move-up]").forEach(el => el.addEventListener("click", () => {
+        const i = parseInt(el.getAttribute("data-move-up"), 10);
+        if (i > 0) { [state.cards[i - 1], state.cards[i]] = [state.cards[i], state.cards[i - 1]]; saveState(); renderCardsEditor(); renderSheets(); }
+      }));
+      list.querySelectorAll("[data-move-down]").forEach(el => el.addEventListener("click", () => {
+        const i = parseInt(el.getAttribute("data-move-down"), 10);
+        if (i < state.cards.length - 1) { [state.cards[i + 1], state.cards[i]] = [state.cards[i], state.cards[i + 1]]; saveState(); renderCardsEditor(); renderSheets(); }
+      }));
+    }
+
+    function syncControlsFromState() {
+      document.querySelectorAll("[data-preset]").forEach(b => b.classList.toggle("active", b.getAttribute("data-preset") === state.preset));
+      document.querySelectorAll("[data-orient]").forEach(b => b.classList.toggle("active", b.getAttribute("data-orient") === state.orient));
+      document.querySelectorAll("[data-mode]").forEach(b => b.classList.toggle("active", b.getAttribute("data-mode") === state.mode));
+      document.getElementById("combined-options").style.display = state.mode === "combined" ? "flex" : "none";
+
+      document.getElementById("inp-paper-bg").value = state.paperBg;
+      document.getElementById("inp-card-bg").value = state.cardBg;
+      document.getElementById("inp-qr-fg").value = state.qrFg;
+      document.getElementById("inp-qr-bg").value = state.qrBg;
+      document.getElementById("inp-radius").value = state.radius;
+      document.getElementById("val-radius").textContent = `${state.radius} mm`;
+      document.getElementById("inp-border").value = state.borderWidth;
+      document.getElementById("val-border").textContent = `${state.borderWidth} mm`;
+      document.getElementById("inp-qr-scale").value = state.qrScale;
+      document.getElementById("val-qr-scale").textContent = `${state.qrScale}%`;
+      document.getElementById("inp-qr-quiet").value = state.qrQuiet;
+      document.getElementById("val-qr-quiet").textContent = `${state.qrQuiet} 格`;
+
+      document.getElementById("sel-paper").value = state.paperPreset;
+      document.getElementById("inp-paper-w").value = state.paperW;
+      document.getElementById("inp-paper-h").value = state.paperH;
+      document.getElementById("inp-cols").value = state.cols;
+      document.getElementById("val-cols").textContent = `${state.cols} 列`;
+      document.getElementById("inp-rows").value = state.rows;
+      document.getElementById("val-rows").textContent = `${state.rows} 行`;
+      document.getElementById("inp-gap").value = state.gap;
+      document.getElementById("val-gap").textContent = `${state.gap} mm`;
+      document.getElementById("inp-margin").value = state.margin;
+      document.getElementById("val-margin").textContent = `${state.margin} mm`;
+      document.getElementById("chk-cut-marks").checked = state.cutMarks;
+      document.getElementById("chk-sheet-header").checked = state.sheetHeader;
+
+      document.getElementById("sel-font").value = state.font;
+      document.getElementById("inp-title-size").value = state.titleSize;
+      document.getElementById("val-title-size").textContent = `${state.titleSize} mm`;
+      document.getElementById("inp-en-size").value = state.enSize;
+      document.getElementById("val-en-size").textContent = `${state.enSize} mm`;
+      document.getElementById("inp-code-size").value = state.codeSize;
+      document.getElementById("val-code-size").textContent = `${state.codeSize} mm`;
+      document.getElementById("inp-padding").value = state.padding;
+      document.getElementById("val-padding").textContent = `${state.padding} mm`;
+
+      document.getElementById("chk-show-logo").checked = state.showLogo;
+      document.getElementById("chk-show-icon").checked = state.showIcon;
+      document.getElementById("chk-show-en").checked = state.showEn;
+      document.getElementById("chk-show-cmd").checked = state.showCmd;
+      document.getElementById("chk-show-hint").checked = state.showHint;
+      document.getElementById("inp-global-hint").value = state.globalHint;
+    }
+
+    function applyPreset(key) {
+      state.preset = key;
+      state.paperBg = key === "darktech" ? "#020617" : "#ffffff";
+      state.cardBg = key === "darktech" ? "#0f172a" : "#ffffff";
+      state.qrFg = "#000000"; state.qrBg = "#ffffff";
+      state.borderWidth = key === "fullcolor" ? 0 : (key === "thermal" ? 0.6 : 0.5);
+      state.radius = key === "thermal" ? 2 : (key === "fullcolor" ? 5 : 4);
+      saveState(); syncControlsFromState(); renderSheets();
+    }
+
+    function bindEvents() {
+      document.querySelectorAll(".tab-btn").forEach(btn => btn.addEventListener("click", () => {
+        const target = btn.getAttribute("data-tab");
+        document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b === btn));
+        document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("hidden", p.id !== `tab-${target}`));
+      }));
+
+      document.getElementById("btn-full-preview").addEventListener("click", () => {
+        const shell = document.getElementById("app-shell");
+        const isFull = shell.classList.toggle("full-preview");
+        document.getElementById("btn-full-preview").textContent = isFull ? "调参数" : "全屏";
+        setTimeout(() => renderSheets(), 50);
+      });
+
+      document.querySelectorAll("[data-preset]").forEach(btn => btn.addEventListener("click", () => applyPreset(btn.getAttribute("data-preset"))));
+      document.querySelectorAll("[data-orient]").forEach(btn => btn.addEventListener("click", () => {
+        state.orient = btn.getAttribute("data-orient"); saveState(); syncControlsFromState(); renderSheets();
+      }));
+      document.querySelectorAll("[data-mode]").forEach(btn => btn.addEventListener("click", () => {
+        state.mode = btn.getAttribute("data-mode"); state.currentPage = 0;
+        saveState(); syncControlsFromState(); renderSheets();
+      }));
+
+      document.getElementById("sel-paper").addEventListener("change", e => {
+        const val = e.target.value;
+        state.paperPreset = val;
+        if (PAPER_PRESETS[val]) {
+          state.paperW = PAPER_PRESETS[val].w; state.paperH = PAPER_PRESETS[val].h;
+          if (val.startsWith("thermal-")) {
+            state.mode = "split"; state.margin = 3; state.currentPage = 0;
+            state.orient = state.paperW > state.paperH ? "horizontal" : "vertical";
+            showToast(`已切换热敏纸 ${state.paperW}×${state.paperH}mm`);
+          }
+        }
+        saveState(); syncControlsFromState(); renderSheets();
+      });
+
+      document.getElementById("btn-swap-paper").addEventListener("click", () => {
+        const t = state.paperW; state.paperW = state.paperH; state.paperH = t;
+        state.paperPreset = "custom"; saveState(); syncControlsFromState(); renderSheets();
+      });
+
+      ["inp-paper-w", "inp-paper-h"].forEach(id => document.getElementById(id).addEventListener("input", e => {
+        const num = parseFloat(e.target.value);
+        if (!isNaN(num) && num >= 30 && num <= 500) {
+          if (id === "inp-paper-w") state.paperW = num; else state.paperH = num;
+          state.paperPreset = "custom"; document.getElementById("sel-paper").value = "custom";
+          saveState(); renderSheets();
+        }
+      }));
+
+      const bindRange = (id, key, valId, suffix) => document.getElementById(id).addEventListener("input", e => {
+        state[key] = parseFloat(e.target.value);
+        document.getElementById(valId).textContent = `${state[key]}${suffix}`;
+        saveState(); renderSheets();
+      });
+      bindRange("inp-radius", "radius", "val-radius", " mm");
+      bindRange("inp-border", "borderWidth", "val-border", " mm");
+      bindRange("inp-qr-scale", "qrScale", "val-qr-scale", "%");
+      bindRange("inp-qr-quiet", "qrQuiet", "val-qr-quiet", " 格");
+      bindRange("inp-cols", "cols", "val-cols", " 列");
+      bindRange("inp-rows", "rows", "val-rows", " 行");
+      bindRange("inp-gap", "gap", "val-gap", " mm");
+      bindRange("inp-margin", "margin", "val-margin", " mm");
+      bindRange("inp-title-size", "titleSize", "val-title-size", " mm");
+      bindRange("inp-en-size", "enSize", "val-en-size", " mm");
+      bindRange("inp-code-size", "codeSize", "val-code-size", " mm");
+      bindRange("inp-padding", "padding", "val-padding", " mm");
+
+      const bindColor = (id, key) => document.getElementById(id).addEventListener("input", e => { state[key] = e.target.value; saveState(); renderSheets(); });
+      bindColor("inp-paper-bg", "paperBg"); bindColor("inp-card-bg", "cardBg");
+      bindColor("inp-qr-fg", "qrFg"); bindColor("inp-qr-bg", "qrBg");
+
+      const bindCheck = (id, key) => document.getElementById(id).addEventListener("change", e => { state[key] = e.target.checked; saveState(); renderSheets(); });
+      bindCheck("chk-cut-marks", "cutMarks"); bindCheck("chk-sheet-header", "sheetHeader");
+      bindCheck("chk-show-logo", "showLogo"); bindCheck("chk-show-icon", "showIcon");
+      bindCheck("chk-show-en", "showEn"); bindCheck("chk-show-cmd", "showCmd");
+      bindCheck("chk-show-hint", "showHint");
+
+      document.getElementById("sel-font").addEventListener("change", e => { state.font = e.target.value; saveState(); renderSheets(); });
+      document.getElementById("inp-global-hint").addEventListener("input", e => { state.globalHint = e.target.value; saveState(); renderSheets(); });
+
+      document.getElementById("btn-sel-all").addEventListener("click", () => { state.cards.forEach(c => c.enabled = true); saveState(); renderCardsEditor(); renderSheets(); });
+      document.getElementById("btn-sel-core").addEventListener("click", () => { state.cards.forEach(c => c.enabled = c.category === "core"); saveState(); renderCardsEditor(); renderSheets(); });
+      document.getElementById("btn-sel-flags").addEventListener("click", () => { state.cards.forEach(c => c.enabled = c.category === "flag"); saveState(); renderCardsEditor(); renderSheets(); });
+
+      document.getElementById("btn-prev-page").addEventListener("click", () => {
+        if (state.currentPage > 0) { state.currentPage--; renderSheets(); }
+      });
+      document.getElementById("btn-next-page").addEventListener("click", () => {
+        const total = getPagesPlan().length;
+        if (state.currentPage < total - 1) { state.currentPage++; renderSheets(); }
+      });
+
+      document.getElementById("btn-zoom-in").addEventListener("click", () => {
+        const cur = state.zoom === "auto" ? computeAutoScale() : state.zoom;
+        state.zoom = Math.min(1.5, Math.round((cur + 0.1) * 10) / 10); renderSheets();
+      });
+      document.getElementById("btn-zoom-out").addEventListener("click", () => {
+        const cur = state.zoom === "auto" ? computeAutoScale() : state.zoom;
+        state.zoom = Math.max(0.2, Math.round((cur - 0.1) * 10) / 10); renderSheets();
+      });
+
+      document.getElementById("btn-reset").addEventListener("click", () => {
+        state = createDefaultState(); saveState(); syncControlsFromState(); renderCardsEditor(); renderSheets(); showToast("已恢复默认配置");
+      });
+
+      document.getElementById("btn-print").addEventListener("click", () => {
+        updatePrintPageRule();
+        if (window.BoxLogBridge && typeof window.BoxLogBridge.printPage === "function") {
+          window.BoxLogBridge.printPage(`BOXLOG-指令码-${state.paperW}x${state.paperH}`);
+        } else {
+          window.print();
+        }
+      });
+
+      document.getElementById("btn-export-png").addEventListener("click", () => {
+        const pages = getPagesPlan();
+        if (pages.length === 0) { showToast("请先勾选至少一张指令卡"); return; }
+        exportPageAsPng(state.currentPage);
+      });
+
+      window.addEventListener("resize", () => { if (state.zoom === "auto") renderSheets(); });
+    }
+
+    syncControlsFromState();
+    renderCardsEditor();
+    bindEvents();
+    renderSheets();
+  </script>
+</body>
+</html>

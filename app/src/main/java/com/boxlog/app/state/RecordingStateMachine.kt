@@ -81,6 +81,23 @@ class RecordingStateMachine(
         sink.onAnnounce("已暂停工作")
     }
 
+    /**
+     * 底部「结束录制」按钮：手动保存本单，回到等待扫码。
+     *
+     * 与扫码 [CommandType.STOP] 的三点区别：
+     * - **不截尾**（`trimTail = false`）：手动结束是人看过画面的判断，末尾往往正是要看的关键动作；
+     * - **不受 `minRecordDurationMs`（3 秒防误扫）限制**：按钮握在手里，1 秒内也能存；
+     * - 不参与指令冷却，连点也不会被吞。
+     *
+     * @return 是否真的保存了（不在录制中返回 false）
+     */
+    fun manualStopRecording(): Boolean {
+        if (state != AppState.RECORDING) return false
+        if (current == null) return false
+        finishCurrent(trimTail = false, announce = CommandType.STOP.announceText)
+        return true
+    }
+
     // ---------------------------------------------------------------- 扫码入口
 
     fun onScan(event: ScanEvent) {

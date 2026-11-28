@@ -11,11 +11,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -35,9 +40,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.boxlog.app.BuildConfig
 import com.boxlog.app.model.AudioFeedbackMode
 import com.boxlog.app.model.SessionConfig
 import com.boxlog.app.model.VideoResolution
+import com.boxlog.app.storage.CommandCardSpec
 import com.boxlog.app.ui.BoxLogViewModel
 import com.boxlog.app.ui.theme.PanelDark
 import com.boxlog.app.ui.theme.TextPrimary
@@ -61,7 +68,17 @@ fun SettingsScreen(
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var stationDraft by remember(config.stationId) { mutableStateOf(config.stationId) }
-
+    // 指令卡：三份成品版式，预览与下载共用同一份选择
+    var cardPreset by remember { mutableStateOf(CommandCardSpec.presets.first()) }
+    var showDesigner by remember {
+        // 调试包可用 `--ez open_designer true` 直接弹设计器，便于无人值守截图核对版式
+        mutableStateOf(
+            BuildConfig.DEBUG && (context as? android.app.Activity)
+                ?.intent?.getBooleanExtra("open_designer", false) == true
+        )
+    }
+    val cardBusy by viewModel.cardBusy.collectAsStateWithLifecycle()
+    val cardPreview by viewModel.cardPreview.collectAsStateWithLifecycle()
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -296,27 +313,72 @@ fun SettingsScreen(
         // ---------------------------------------------------- 5. 工位指令码
         SectionCard("工位指令码") {
             Text(
-                "导出 A4 贴纸，贴在桌面扫码即可控制录像",
+                "打印后贴在桌面，扫一下就停止 / 打标 / 续录。下面三份是成品版式，可直接预览、下载或分享。",
                 color = TextSecondary,
                 fontSize = 12.sp
             )
             Spacer(Modifier.height(12.dp))
+            ItemTitle("版式")
+            Spacer(Modifier.height(8.dp))
+            ChoiceRow {
+                CommandCardSpec.presets.forEach { preset ->
+                    FilterChip(
+                        selected = cardPreset.id == preset.id,
+                        onClick = { cardPreset = preset },
+                        label = { Text(preset.title) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(cardPreset.description, color = TextSecondary, fontSize = 11.sp)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                cardPreset.subtitle + " · 二维码 H 级容错",
+                color = TextSecondary,
+                fontSize = 11.sp
+            )
+            Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
-                    onClick = {
-                        viewModel.exportCommandCards(asPdf = true)
-                        Toast.makeText(context, "正在生成 PDF…", Toast.LENGTH_SHORT).show()
-                    },
+                    onClick = { viewModel.previewCommandCards(cardPreset) },
+                    enabled = !cardBusy,
                     modifier = Modifier.weight(1f)
-                ) { Text("导出 PDF") }
+                ) { Text(if (cardBusy) "读取中…" else "预览 PDF") }
                 OutlinedButton(
                     onClick = {
-                        viewModel.exportCommandCards(asPdf = false)
-                        Toast.makeText(context, "正在生成 PNG…", Toast.LENGTH_SHORT).show()
+                        viewModel.exportCommandCards(cardPreset) { file, path ->
+                            if (file == null || path == null) {
+                                Toast.makeText(context, "保存失败，请检查存储空间", Toast.LENGTH_LONG)
+                                    .show()
+                            } else {
+                                Toast.makeText(context, "已保存到 $path", Toast.LENGTH_LONG).show()
+                                runCatching { context.startActivity(viewModel.shareCommandCards(file)) }
+                            }
+                        }
                     },
+                    enabled = !cardBusy,
                     modifier = Modifier.weight(1f)
-                ) { Text("导出 PNG") }
+                ) { Text("导出 / 分享") }
             }
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = { showDesigner = true },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Tune,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("自定义排版设计器")
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "要别的纸张或配色就用设计器：改完点「打印」存成 PDF，或「导出 PNG」存图片，不用等应用更新。",
+                color = TextSecondary,
+                fontSize = 11.sp
+            )
         }
 
         // ---------------------------------------------------- 6. 关于与更新
@@ -356,6 +418,30 @@ fun SettingsScreen(
             }
         }
         Spacer(Modifier.height(24.dp))
+    }
+
+    if (showDesigner) {
+        CommandCardDesignerDialog(onDismiss = { showDesigner = false })
+    }
+
+    val preview = cardPreview
+    if (preview != null) {
+        PdfPreviewDialog(
+            file = preview,
+            onDismiss = { viewModel.dismissCardPreview() },
+            onSave = {
+                viewModel.saveCommandCards(preview) { path ->
+                    Toast.makeText(
+                        context,
+                        if (path != null) "已保存到 $path" else "保存失败，请检查存储空间",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            },
+            onShare = {
+                runCatching { context.startActivity(viewModel.shareCommandCards(preview)) }
+            }
+        )
     }
 }
 
