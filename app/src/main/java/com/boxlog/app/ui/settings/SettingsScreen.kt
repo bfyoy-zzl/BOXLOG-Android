@@ -123,14 +123,14 @@ fun SettingsScreen(
             Spacer(Modifier.height(10.dp))
             SwitchRow(
                 title = "录制环境音",
-                subtitle = "关闭后仅录画面，不录声音",
+                subtitle = "",
                 checked = config.recordAudio
             ) { checked ->
                 viewModel.updateConfig { c -> c.copy(recordAudio = checked) }
             }
             SliderRow(
                 title = "保存截尾时长",
-                subtitle = "自动裁掉扫停止码的最后几秒",
+                subtitle = "丢弃扫停止码前的末尾画面",
                 valueText = formatSeconds(config.trimTailMs, decimals = 1),
                 value = config.trimTailMs.toFloat(),
                 range = 1000f..3000f,
@@ -156,7 +156,7 @@ fun SettingsScreen(
             Spacer(Modifier.height(4.dp))
             SwitchRow(
                 title = "左右镜像",
-                subtitle = "画面左右翻转，水印文字保持正向",
+                subtitle = "",
                 checked = config.mirrorFlip
             ) { checked ->
                 viewModel.setMirrorEnabled(checked)
@@ -165,12 +165,6 @@ fun SettingsScreen(
                 Text("恢复默认")
             }
             ItemTitle("水印开关")
-            Spacer(Modifier.height(2.dp))
-            Text(
-                "实时生效，异常标签始终显示",
-                color = TextSecondary,
-                fontSize = 11.sp
-            )
             Spacer(Modifier.height(6.dp))
             SwitchRow(
                 title = "工位",
@@ -221,21 +215,21 @@ fun SettingsScreen(
                     )
                 }
             }
-            Text("重开工作后生效", color = TextSecondary, fontSize = 11.sp)
+            Text("重开工作生效", color = TextSecondary, fontSize = 11.sp)
         }
 
         // ---------------------------------------------------- 3. 扫码与防误触
         SectionCard("扫码与防误触") {
             SwitchRow(
                 title = "异常码自动停录",
-                subtitle = "关闭时只打标签，继续录像",
+                subtitle = "关闭时仅打标，不停录",
                 checked = config.autoStopOnAbnormal
             ) { checked ->
                 viewModel.updateConfig { c -> c.copy(autoStopOnAbnormal = checked) }
             }
             SwitchRow(
                 title = "兼容小众单号",
-                subtitle = "识别非常规/海外仓单号，仍拦截商品码",
+                subtitle = "识别海外仓/非常规单号",
                 checked = config.looseWaybillMode
             ) { checked ->
                 viewModel.updateConfig { c -> c.copy(looseWaybillMode = checked) }
@@ -252,7 +246,7 @@ fun SettingsScreen(
             }
             SliderRow(
                 title = "防连扫冷却",
-                subtitle = "同一指令码短时间不重复触发",
+                subtitle = "同码短时间不重复触发",
                 valueText = formatSeconds(config.commandCooldownMs),
                 value = config.commandCooldownMs.toFloat(),
                 range = 1000f..8000f,
@@ -305,7 +299,7 @@ fun SettingsScreen(
             Spacer(Modifier.height(8.dp))
             SwitchRow(
                 title = "清理时保留异常录像",
-                subtitle = "自动清理不会删除带异常标签的取证视频",
+                subtitle = "",
                 checked = config.protectAbnormalFromCleanup
             ) { checked ->
                 viewModel.updateConfig { c -> c.copy(protectAbnormalFromCleanup = checked) }
@@ -320,14 +314,6 @@ fun SettingsScreen(
 
         // ---------------------------------------------------- 5. 工位指令码
         SectionCard("工位指令码") {
-            Text(
-                "打印后贴在桌面，扫一下就停止 / 打标 / 续录。下面三份是成品版式，可直接预览、下载或分享。",
-                color = TextSecondary,
-                fontSize = 12.sp
-            )
-            Spacer(Modifier.height(12.dp))
-            ItemTitle("版式")
-            Spacer(Modifier.height(8.dp))
             ChoiceRow {
                 CommandCardSpec.presets.forEach { preset ->
                     FilterChip(
@@ -337,14 +323,6 @@ fun SettingsScreen(
                     )
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            Text(cardPreset.description, color = TextSecondary, fontSize = 11.sp)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                cardPreset.subtitle + " · 二维码 H 级容错",
-                color = TextSecondary,
-                fontSize = 11.sp
-            )
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
@@ -379,14 +357,8 @@ fun SettingsScreen(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("自定义排版设计器")
+                Text("自定义排版")
             }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "要别的纸张或配色就用设计器：改完点「打印」存成 PDF，或「导出 PNG」存图片，不用等应用更新。",
-                color = TextSecondary,
-                fontSize = 11.sp
-            )
         }
 
         // ---------------------------------------------------- 6. 关于与更新
@@ -400,7 +372,7 @@ fun SettingsScreen(
                 Spacer(Modifier.height(10.dp))
                 SwitchRow(
                     title = "自动检查更新",
-                    subtitle = "启动时静默检查一次，24 小时内不重复；只读 GitHub 版本信息，不上传任何数据",
+                    subtitle = "",
                     checked = updateState.autoCheck
                 ) { viewModel.setAutoCheckUpdates(it) }
 
@@ -416,7 +388,9 @@ fun SettingsScreen(
                 val hint = when {
                     updateState.error != null -> updateState.error
                     updateState.message != null -> updateState.message
-                    else -> updateState.available?.let { "发现新版本 ${it.version}" }
+                    else -> updateState.available?.let {
+                        "发现新版本 ${it.version}（${it.sizeText}）"
+                    }
                 }
                 if (!hint.isNullOrBlank()) {
                     Spacer(Modifier.height(8.dp))
@@ -427,25 +401,9 @@ fun SettingsScreen(
                     )
                 }
 
-                updateState.available?.let { info ->
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "更新包 ${info.sizeText} · 全程应用内下载，不跳浏览器",
-                        color = TextSecondary,
-                        fontSize = 11.sp
-                    )
-                }
-
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "上次检查：${UpdateFormat.lastCheck(updateState.lastCheckAt)}",
-                    color = TextSecondary,
-                    fontSize = 11.sp
-                )
-            } else {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "BOXLOG 开箱取证录像 · 本地存储，不上传",
                     color = TextSecondary,
                     fontSize = 11.sp
                 )

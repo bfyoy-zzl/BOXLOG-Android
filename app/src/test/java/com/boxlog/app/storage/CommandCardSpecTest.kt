@@ -30,6 +30,14 @@ class CommandCardSpecTest {
     }
 
     @Test
+    fun testPresetTitles() {
+        assertEquals(
+            listOf("黑白省墨-热敏", "工业高反差-A4", "全彩卡片-A4"),
+            CommandCardSpec.presets.map { it.title }
+        )
+    }
+
+    @Test
     fun testFileNamesAreUserFriendly() {
         CommandCardSpec.presets.forEach { preset ->
             assertTrue("${preset.fileName} 应以 .pdf 结尾", preset.fileName.endsWith(".pdf"))
