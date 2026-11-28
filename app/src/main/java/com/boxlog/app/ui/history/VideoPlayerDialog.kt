@@ -4,8 +4,10 @@ import android.net.Uri
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,8 +15,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Share
@@ -27,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,9 +46,13 @@ import androidx.compose.ui.window.DialogProperties
 import com.boxlog.app.storage.VideoRepository
 import com.boxlog.app.ui.theme.WarnAmber
 import kotlinx.coroutines.delay
+import kotlin.math.max
 
 /**
  * 内置播放器：异常书签进度条打点，点击书签直接跳到对应秒数。
+ *
+ * 播放区占满标题栏与进度条之间的全部空间（不再写死 320dp），并按视频真实宽高比
+ * 等比铺满，既不会出现「画面缩在屏幕上半部分」，也不会把画面拉扁。
  */
 @Composable
 fun VideoPlayerDialog(
@@ -57,6 +64,8 @@ fun VideoPlayerDialog(
     var videoView by remember { mutableStateOf<VideoView?>(null) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
+    // 真实宽高比，onPrepared 之前用 16:9 占位
+    var videoAspect by remember { mutableFloatStateOf(16f / 9f) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -79,13 +88,14 @@ fun VideoPlayerDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .padding(16.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            // 标题栏
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Column(Modifier.weight(1f)) {
                     Text(
                         item.record.waybill,
@@ -106,68 +116,86 @@ fun VideoPlayerDialog(
                     Icon(Icons.Filled.Close, contentDescription = "关闭", tint = Color.White)
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            AndroidView(
+
+            // 播放区：全宽 + 剩余高度，按视频比例居中铺满
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(320.dp)
+                    .weight(1f)
                     .background(Color.Black),
-                factory = { context ->
-                    VideoView(context).apply {
-                        setVideoURI(uri)
-                        val controller = MediaController(context)
-                        controller.setAnchorView(this)
-                        setMediaController(controller)
-                        setOnPreparedListener { mp ->
-                            durationMs = mp.duration.toLong().coerceAtLeast(1L)
-                            mp.isLooping = false
-                            start()
+                contentAlignment = Alignment.Center
+            ) {
+                val aspect = if (videoAspect > 0f) videoAspect else 16f / 9f
+                val fitWidth = minOf(maxWidth, maxHeight * aspect)
+                AndroidView(
+                    modifier = Modifier
+                        .width(fitWidth)
+                        .height(fitWidth / max(aspect, 0.01f)),
+                    factory = { context ->
+                        VideoView(context).apply {
+                            setVideoURI(uri)
+                            val controller = MediaController(context)
+                            controller.setAnchorView(this)
+                            setMediaController(controller)
+                            setOnPreparedListener { mp ->
+                                durationMs = mp.duration.toLong().coerceAtLeast(1L)
+                                if (mp.videoWidth > 0 && mp.videoHeight > 0) {
+                                    videoAspect = mp.videoWidth.toFloat() / mp.videoHeight
+                                }
+                                mp.isLooping = false
+                                start()
+                            }
+                            videoView = this
                         }
-                        videoView = this
                     }
-                }
-            )
-            Spacer(Modifier.height(8.dp))
-            Slider(
-                value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
-                onValueChange = { value ->
-                    positionMs = value.toLong()
-                    videoView?.seekTo(value.toInt())
-                },
-                valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f)
-            )
-            Text(
-                "${positionMs / 1000}s / ${durationMs / 1000}s",
-                color = Color(0xFF9BA6B5),
-                fontSize = 12.sp
-            )
-
-            if (item.record.bookmarks.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
-                Text("异常书签", color = WarnAmber, fontSize = 13.sp)
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    item.record.bookmarks.forEach { bookmark ->
-                        AssistChip(
-                            onClick = {
-                                positionMs = bookmark.offsetSec * 1000L
-                                videoView?.seekTo(bookmark.offsetSec * 1000)
-                            },
-                            label = { Text("${bookmark.offsetSec}s ${bookmark.label}") }
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-                Text(
-                    "文件：${item.videoFile.name}",
-                    color = Color(0xFF5A6472),
-                    fontSize = 11.sp
                 )
+            }
+
+            // 进度条 / 书签 / 文件信息
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                Spacer(Modifier.height(8.dp))
+                Slider(
+                    value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
+                    onValueChange = { value ->
+                        positionMs = value.toLong()
+                        videoView?.seekTo(value.toInt())
+                    },
+                    valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f)
+                )
+                Text(
+                    "${positionMs / 1000}s / ${durationMs / 1000}s",
+                    color = Color(0xFF9BA6B5),
+                    fontSize = 12.sp
+                )
+
+                if (item.record.bookmarks.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("异常书签", color = WarnAmber, fontSize = 13.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        item.record.bookmarks.forEach { bookmark ->
+                            AssistChip(
+                                onClick = {
+                                    positionMs = bookmark.offsetSec * 1000L
+                                    videoView?.seekTo(bookmark.offsetSec * 1000)
+                                },
+                                label = { Text("${bookmark.offsetSec}s ${bookmark.label}") }
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                    Text(
+                        "文件：${item.videoFile.name}",
+                        color = Color(0xFF5A6472),
+                        fontSize = 11.sp
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
             }
         }
     }

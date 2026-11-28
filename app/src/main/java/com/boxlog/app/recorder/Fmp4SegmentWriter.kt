@@ -3,14 +3,22 @@ package com.boxlog.app.recorder
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Fragmented MP4（fMP4）分片封装写入器。
  *
  * - 构造时立即写出 `ftyp + moov`（含 mvex/trex），文件头先落盘；
- * - 之后每个视频 IDR 关键帧封一个独立的 `moof + mdat` 分片并 `flush()`；
+ * - 之后每个视频 IDR 关键帧封一个独立的 `moof + mdat` 分片；
  * - 进程被杀时，已写完的分片仍可被播放器解析；
  * - 正常结束时回填 mvhd/tkhd/mdhd 时长，避免系统相册显示 0 秒、判定损坏。
+ *
+ * 写盘策略：**编码线程只做顺序 write（进页缓存），绝不做 fd.sync**。
+ * 每 2 秒左右由专用单线程把页缓存异步刷盘，`finish()` 收尾时再同步一次。
+ * 之前每个分片都在持锁的编码线程里 `fd.sync()`，首个分片刷盘会把
+ * `BoxLogVideoDrain` / `BoxLogAudio` 卡住几十毫秒，直接表现为「第 1 秒掉帧卡顿」。
  *
  * 纯 Kotlin 实现（不依赖 MediaMuxer / MediaCodec），可直接在 JVM 单元测试中验证结构。
  */
@@ -22,7 +30,7 @@ class Fmp4SegmentWriter(
 
     private class Pending(
         val ptsTs: Long,
-        val durationTs: Long,
+        var durationTs: Long,
         val data: ByteArray,
         val isKeyFrame: Boolean
     )
@@ -38,8 +46,18 @@ class Fmp4SegmentWriter(
     private val videoFragment = ArrayList<Pending>()
     private val audioFragment = ArrayList<Pending>()
 
+    /** 最近一帧视频：下一帧到达时用两者间隔回填它的真实时长 */
+    private var lastVideoPending: Pending? = null
+
     private var lastVideoEndTs = 0L
     private var lastAudioEndTs = 0L
+
+    /** 异步刷盘：只在写入器自己的线程里做 fd.sync，不阻塞编码线程 */
+    private val syncExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "BoxLogMp4Sync").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
+    }
+    private val syncPending = AtomicBoolean(false)
+    private var lastSyncAtMs = 0L
 
     /** 每个样本在文件中的位置，供结束时重封装标准 MP4 */
     private val videoSampleRefs = ArrayList<SampleRef>()
@@ -79,19 +97,29 @@ class Fmp4SegmentWriter(
         if (sample.track == TrackType.VIDEO) {
             if (timeBaseUs < 0L) timeBaseUs = sample.ptsUs
             val ptsTs = relTs(sample.ptsUs, VIDEO_TIMESCALE)
-            val durationTs = if (sample.durationUs > 0L) {
-                (sample.durationUs * VIDEO_TIMESCALE / 1_000_000L).coerceAtLeast(1L)
-            } else {
-                DEFAULT_VIDEO_FRAME_TS
+            // 上一帧的真实时长 = 本帧 pts - 上一帧 pts。
+            // 起拍阶段编码器出帧不均匀（首关键帧前 AE 未收敛），写死 30fps 会让 stts/trun
+            // 与真实采集时刻错开，播放器在第 1 秒追帧 → 卡顿。异常大的间隔按上限收敛。
+            lastVideoPending?.let { previous ->
+                previous.durationTs = FrameTiming.resolve(
+                    deltaTs = ptsTs - previous.ptsTs,
+                    previousTs = previous.durationTs,
+                    defaultTs = DEFAULT_VIDEO_FRAME_TS,
+                    maxTs = FrameTiming.MAX_VIDEO_FRAME_TS
+                )
+                lastVideoEndTs = previous.ptsTs + previous.durationTs
             }
             // 分片必须从 IDR 开始；只有当前分片已有视频帧时才切分片，
             // 避免出现「只有音频」的畸形分片导致播放器黑屏
             if (sample.isKeyFrame && videoFragment.isNotEmpty()) {
                 flushFragment()
             }
-            videoFragment.add(
-                Pending(ptsTs, durationTs, toAvcCLengthPrefixed(sample.data), sample.isKeyFrame)
-            )
+            val durationTs = sample.durationUs.takeIf { it > 0L }?.let {
+                (it * VIDEO_TIMESCALE / 1_000_000L).coerceAtLeast(1L)
+            } ?: DEFAULT_VIDEO_FRAME_TS
+            val pending = Pending(ptsTs, durationTs, toAvcCLengthPrefixed(sample.data), sample.isKeyFrame)
+            videoFragment.add(pending)
+            lastVideoPending = pending
             lastVideoEndTs = ptsTs + durationTs
         } else {
             if (timeBaseUs < 0L) return // 时间基准未建立前的音频直接丢弃
@@ -110,8 +138,12 @@ class Fmp4SegmentWriter(
     override fun finish() {
         if (finished) return
         flushFragment()
-        patchDurations()
         finished = true
+        // 收尾：等异步刷盘任务结束（最多 300ms），再同步一次并关闭文件
+        syncExecutor.shutdown()
+        runCatching { syncExecutor.awaitTermination(300L, TimeUnit.MILLISECONDS) }
+        patchDurations()
+        runCatching { raf.fd.sync() }
         runCatching { raf.close() }
         // 正常结束时重封装为标准 MP4：fMP4 抗强杀，标准 MP4 保证相册/播放器兼容
         remuxToStandardMp4()
@@ -190,11 +222,33 @@ class Fmp4SegmentWriter(
             )
             cursor += sample.data.size
         }
-        raf.fd.sync()
+        // 关键：这里**不做同步 fd.sync**。分片数据已进页缓存（进程被杀不丢），
+        // 刷盘交给专用线程按 2 秒节流异步完成，避免首个分片把编码线程卡住。
+        requestAsyncSync()
 
         writtenSampleCount += video.size + audio.size
         writtenVideoSampleCount += video.size
         fragmentCount++
+    }
+
+    /**
+     * 请求异步刷盘，2 秒节流 + 同一时刻最多一个任务。
+     *
+     * 只影响「断电级」持久性；进程被杀时页缓存仍在，fMP4 照样可播，
+     * 因此完全没必要让编码线程等待 fsync。
+     */
+    private fun requestAsyncSync() {
+        val now = System.nanoTime() / 1_000_000L
+        if (now - lastSyncAtMs < SYNC_INTERVAL_MS) return
+        lastSyncAtMs = now
+        if (finished) return
+        if (!syncPending.compareAndSet(false, true)) return
+        runCatching {
+            syncExecutor.execute {
+                syncPending.set(false)
+                runCatching { if (!finished) raf.fd.sync() }
+            }
+        }
     }
 
     private fun buildMoof(
@@ -620,7 +674,10 @@ class Fmp4SegmentWriter(
         const val AUDIO_TRACK_ID = 2
         const val VIDEO_TIMESCALE = 90_000
         const val AUDIO_TIMESCALE = 44_100
-        const val DEFAULT_VIDEO_FRAME_TS = 3_000L
+        const val DEFAULT_VIDEO_FRAME_TS = FrameTiming.DEFAULT_VIDEO_FRAME_TS
         const val AAC_FRAME_TS = 1_024L
+
+        /** 异步刷盘最小间隔（毫秒）：越短越费闪存，越长断电风险窗口越大 */
+        private const val SYNC_INTERVAL_MS = 2_000L
     }
 }

@@ -13,6 +13,7 @@ import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.display.DisplayManager
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
@@ -82,19 +83,21 @@ class VideoRecorderController(
 
     @Volatile private var audioPtsAnchorUs: Long = -1L
 
+    /** 最近一帧视频的 pts：开新单时用它把音频时钟对齐到当前帧时钟 */
+    @Volatile private var latestVideoPtsUs: Long = -1L
+
+    /** 音频时钟（anchor + 累计采样数）的读写锁，避免开新单对齐时撕裂 */
+    private val audioClockLock = Any()
+
     /** 当前手动画面旋转角（0/90/180/270）；0 = 跟随自动摆正 */
     @Volatile private var appliedRotation: Int = 0
 
     /** 当前实际生效的水平镜像 */
     @Volatile private var appliedMirror: Boolean = false
 
-    /** 当前实际生效的"完整留边" */
-    @Volatile private var appliedLetterbox: Boolean = false
-
     // 上一次看到的配置快照：只响应"配置变化"，不让旧配置覆盖用户刚做的操作
     private var lastConfigRotation: Int? = null
     private var lastConfigMirror: Boolean? = null
-    private var lastConfigLetterbox: Boolean? = null
 
     /** 后置相机的传感器方向（绑定后写入） */
     @Volatile private var sensorOrientation: Int = 90
@@ -183,6 +186,7 @@ class VideoRecorderController(
         videoConfig = null
         audioConfig = null
         audioPtsAnchorUs = -1L
+        latestVideoPtsUs = -1L
         audioSamplesWritten = 0L
         analysisSize = ""
         // 编码器不能在这里建：画布尺寸必须等相机给出**真实缓冲区尺寸**后才能定，
@@ -214,7 +218,6 @@ class VideoRecorderController(
         canvasHeight = canvasH
         appliedRotation = manualRotationFor(config.rotationOverride)
         appliedMirror = config.mirrorFlip
-        appliedLetterbox = config.letterboxFit
 
         // 水印位图必须与画布同尺寸，否则贴图会被二次拉伸
         overlay.setCanvasSize(canvasW, canvasH)
@@ -252,7 +255,6 @@ class VideoRecorderController(
         )
         glPipeline.setManualRotation(appliedRotation)
         glPipeline.setMirror(appliedMirror)
-        glPipeline.setLetterbox(appliedLetterbox)
         displaySurfaceProvider()?.let { glPipeline.setDisplaySurface(it) }
         glPipeline.setFrameAvailableListener(glHandler) { safeGlFrame() }
 
@@ -440,13 +442,6 @@ class VideoRecorderController(
      */
     private fun syncRotationFromConfig() {
         val config = configProvider()
-        if (lastConfigLetterbox != config.letterboxFit) {
-            lastConfigLetterbox = config.letterboxFit
-            if (config.letterboxFit != appliedLetterbox) {
-                appliedLetterbox = config.letterboxFit
-                glPipeline.setLetterbox(appliedLetterbox)
-            }
-        }
         if (lastConfigMirror != config.mirrorFlip) {
             lastConfigMirror = config.mirrorFlip
             if (config.mirrorFlip != appliedMirror) {
@@ -499,7 +494,39 @@ class VideoRecorderController(
             session = newSession
             watermarkWaybill = waybill
             watermarkTags = emptyList()
+            // 先切音频时钟：新文件的音频从当前帧时钟开始，避免每个文件开头音画偏移
+            realignAudioClock()
             attachWriterIfPossible(newSession)
+            // 编码器是常开的，等下个 GOP 才有关键帧的话，新单开头会先"空等"最多 1 秒。
+            // 主动请求一次 IDR，让新单的首帧立刻成为可解码起点。
+            requestSyncFrame()
+        }
+    }
+
+    /** 请求编码器立刻输出一个关键帧（IDR），缩短新单首帧的等待 */
+    private fun requestSyncFrame() {
+        val encoder = videoEncoder ?: return
+        runCatching {
+            encoder.setParameters(
+                Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }
+            )
+            diag("request sync frame")
+        }
+    }
+
+    /**
+     * 把音频时钟对齐到当前帧时钟。
+     *
+     * 音频 pts 一直是 `anchor + 累计采样数`，切单时必须把累计采样数清零并重设基准，
+     * 否则新文件的音频会带着上一个文件的时间轴，ring buffer 与写入器都要靠
+     * 「第一个视频帧 pts」做归一化，偏差会直接变成开头几帧的音画不同步。
+     */
+    private fun realignAudioClock() {
+        if (audioEncoder == null) return
+        val anchor = latestVideoPtsUs
+        synchronized(audioClockLock) {
+            if (anchor >= 0L) audioPtsAnchorUs = anchor
+            audioSamplesWritten = 0L
         }
     }
 
@@ -664,6 +691,7 @@ class VideoRecorderController(
                                     if (audioPtsAnchorUs < 0L) {
                                         audioPtsAnchorUs = info.presentationTimeUs
                                     }
+                                    latestVideoPtsUs = info.presentationTimeUs
                                     synchronized(lock) {
                                         session?.ringBuffer?.push(sample)
                                     }
@@ -791,11 +819,20 @@ class VideoRecorderController(
             bytes[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
         }
         buffer.put(bytes)
-        val ptsUs = if (audioPtsAnchorUs < 0) 0L else {
-            audioPtsAnchorUs + audioSamplesWritten * 1_000_000L / AUDIO_SAMPLE_RATE
-        }
+        val ptsUs = nextAudioPtsUs(read)
         encoder.queueInputBuffer(inputIndex, 0, byteCount, ptsUs, 0)
-        audioSamplesWritten += read
+    }
+
+    /**
+     * 音频 pts = 基准 + 已累计采样数换算的时间。
+     *
+     * 与 [realignAudioClock] 共用一把锁：切单瞬间不能出现「新基准 + 旧采样数」的错位。
+     */
+    private fun nextAudioPtsUs(samples: Int): Long = synchronized(audioClockLock) {
+        val anchor = audioPtsAnchorUs
+        val pts = if (anchor < 0L) 0L else anchor + audioSamplesWritten * 1_000_000L / AUDIO_SAMPLE_RATE
+        audioSamplesWritten += samples
+        pts
     }
 
     private fun drainAudioEncoder(encoder: MediaCodec, info: MediaCodec.BufferInfo) {

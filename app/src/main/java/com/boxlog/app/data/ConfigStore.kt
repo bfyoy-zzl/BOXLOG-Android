@@ -58,7 +58,6 @@ class ConfigStore(private val context: Context) {
                         prefs[Keys.ROTATION_OVERRIDE] = 0
                         prefs[Keys.MIRROR_FLIP] = false
                         prefs[Keys.CAPTURE_ASPECT] = 2
-                        prefs[Keys.LETTERBOX_FIT] = false
                         prefs[Keys.PIPELINE_VERSION] = PIPELINE_VERSION
                     }
                 }
@@ -91,7 +90,6 @@ class ConfigStore(private val context: Context) {
                 prefs[Keys.ROTATION_OVERRIDE] = next.rotationOverride
                 prefs[Keys.MIRROR_FLIP] = next.mirrorFlip
                 prefs[Keys.CAPTURE_ASPECT] = next.captureAspect
-                prefs[Keys.LETTERBOX_FIT] = next.letterboxFit
                 prefs[Keys.AUDIO_FEEDBACK_MODE] = next.audioFeedbackMode.name
                 prefs[Keys.SHOW_STATION_WATERMARK] = next.showStationWatermark
                 prefs[Keys.SHOW_WAYBILL_WATERMARK] = next.showWaybillWatermark
@@ -121,7 +119,6 @@ class ConfigStore(private val context: Context) {
             rotationOverride = this[Keys.ROTATION_OVERRIDE] ?: defaults.rotationOverride,
             mirrorFlip = this[Keys.MIRROR_FLIP] ?: defaults.mirrorFlip,
             captureAspect = this[Keys.CAPTURE_ASPECT] ?: defaults.captureAspect,
-            letterboxFit = this[Keys.LETTERBOX_FIT] ?: defaults.letterboxFit,
             audioFeedbackMode = AudioFeedbackMode.fromName(this[Keys.AUDIO_FEEDBACK_MODE]),
             showStationWatermark = this[Keys.SHOW_STATION_WATERMARK]
                 ?: defaults.showStationWatermark,
@@ -149,7 +146,6 @@ class ConfigStore(private val context: Context) {
         val ROTATION_OVERRIDE = intPreferencesKey("rotation_override")
         val MIRROR_FLIP = booleanPreferencesKey("mirror_flip")
         val CAPTURE_ASPECT = intPreferencesKey("capture_aspect")
-        val LETTERBOX_FIT = booleanPreferencesKey("letterbox_fit")
         val AUDIO_FEEDBACK_MODE = stringPreferencesKey("audio_feedback_mode")
         val SHOW_STATION_WATERMARK = booleanPreferencesKey("show_station_watermark")
         val SHOW_WAYBILL_WATERMARK = booleanPreferencesKey("show_waybill_watermark")

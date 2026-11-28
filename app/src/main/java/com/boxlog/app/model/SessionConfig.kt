@@ -7,8 +7,8 @@ enum class VideoResolution(
     val bitrate: Int,
     val label: String
 ) {
-    P1080_30FPS(1920, 1080, 3_000_000, "1080P 省电优先"),
-    P720_30FPS(1280, 720, 1_800_000, "720P 最省空间");
+    P1080_30FPS(1920, 1080, 3_000_000, "1080P 高清"),
+    P720_30FPS(1280, 720, 1_800_000, "720P 省空间");
 
     companion object {
         fun fromName(name: String?): VideoResolution =
@@ -61,10 +61,8 @@ data class SessionConfig(
     val rotationOverride: Int = 0,
     /** 水平镜像：画面左右翻转（水印文字不翻转），与旋转可自由组合 */
     val mirrorFlip: Boolean = false,
-    /** 相机取景框宽高比：0 = 跟随相机，1 = 16:9，2 = 4:3（默认），3 = 1:1 */
+    /** 相机取景框宽高比：0 = 跟随相机，1 = 16:9，2 = 4:3（默认） */
     val captureAspect: Int = 2,
-    /** 完整显示：不裁剪画面，按内容比例居中装进画布（可能留黑边） */
-    val letterboxFit: Boolean = false,
     /** 反馈提示方式：语音 / 极速音效 / 静音（旧配置无此字段时按语音播报） */
     val audioFeedbackMode: AudioFeedbackMode = AudioFeedbackMode.VOICE,
     /** 水印：工位号 */

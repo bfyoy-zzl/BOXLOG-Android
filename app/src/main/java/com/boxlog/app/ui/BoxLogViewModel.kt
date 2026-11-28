@@ -32,6 +32,9 @@ import com.boxlog.app.storage.CommandCardGenerator
 import com.boxlog.app.storage.CrashLog
 import com.boxlog.app.storage.FileNamingHelper
 import com.boxlog.app.storage.VideoRepository
+import com.boxlog.app.update.GitHubUpdateManager
+import com.boxlog.app.update.UpdateConfig
+import com.boxlog.app.update.UpdateInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -78,6 +81,19 @@ data class WorkbenchUiState(
 )
 
 /**
+ * 更新检查/下载的界面状态。
+ *
+ * [UpdateConfig.ENABLED] 为 false 时始终是初始值，界面不会露出任何更新入口。
+ */
+data class UpdateUiState(
+    val checking: Boolean = false,
+    val downloading: Boolean = false,
+    val progress: Int = 0,
+    val available: UpdateInfo? = null,
+    val autoCheck: Boolean = true
+)
+
+/**
  * 全局编排：状态机 <- 扫码 / 中断，状态机 -> 录制器 / 播报 / UI。
  */
 class BoxLogViewModel(application: Application) : AndroidViewModel(application) {
@@ -111,6 +127,11 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events = _events.asSharedFlow()
+
+    private val updateManager = GitHubUpdateManager(app)
+
+    private val _updateState = MutableStateFlow(UpdateUiState())
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
 
     val config: StateFlow<SessionConfig> = configStore.configFlow.stateIn(
         viewModelScope, SharingStarted.Eagerly, configStore.current
@@ -214,6 +235,13 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
                     loaded.protectAbnormalFromCleanup
                 )
             }
+        }
+        // 启动静默检查一次（24 小时冷却）。总开关关闭时这里什么都不做，不联网。
+        if (UpdateConfig.ENABLED) {
+            _updateState.value = _updateState.value.copy(
+                autoCheck = updateManager.autoCheckEnabled
+            )
+            checkForUpdate(manual = false)
         }
     }
 
@@ -511,6 +539,72 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
 
     fun todayFolderName(): String =
         FileNamingHelper.dayFolderName(System.currentTimeMillis())
+
+    // ------------------------------------------------------------ 检查更新
+
+    /** 当前安装版本号（设置页「关于与更新」展示） */
+    fun currentVersion(): String = UpdateConfig.currentVersion
+
+    /**
+     * 检查更新。
+     *
+     * @param manual 用户手动点击：跳过 24 小时冷却，并在失败/已最新时给出提示
+     */
+    fun checkForUpdate(manual: Boolean) {
+        if (!UpdateConfig.ENABLED) return
+        val state = _updateState.value
+        if (state.checking || state.downloading) return
+        viewModelScope.launch {
+            _updateState.value = _updateState.value.copy(checking = true)
+            val result = updateManager.checkLatest(force = manual)
+            _updateState.value = _updateState.value.copy(checking = false)
+            result.onSuccess { info ->
+                if (info != null) {
+                    _updateState.value = _updateState.value.copy(available = info, progress = 0)
+                } else if (manual) {
+                    appendTimeline("已是最新版本 ${UpdateConfig.currentVersion}")
+                }
+            }.onFailure {
+                if (manual) appendTimeline("检查更新失败，请检查网络后重试")
+            }
+        }
+    }
+
+    /** 下载并调起系统安装器 */
+    fun downloadUpdate() {
+        val info = _updateState.value.available ?: return
+        if (_updateState.value.downloading) return
+        viewModelScope.launch {
+            _updateState.value = _updateState.value.copy(downloading = true, progress = 0)
+            val result = updateManager.downloadApk(info) { percent ->
+                _updateState.value = _updateState.value.copy(progress = percent)
+            }
+            _updateState.value = _updateState.value.copy(downloading = false)
+            result.onSuccess { file ->
+                if (!updateManager.canInstallPackages()) {
+                    runCatching { app.startActivity(updateManager.unknownSourcesSettingsIntent()) }
+                    appendTimeline("请先允许本应用安装未知来源应用，再点一次更新")
+                    return@onSuccess
+                }
+                runCatching { app.startActivity(updateManager.installIntent(file)) }
+                    .onFailure {
+                        appendTimeline("无法调起安装器，请到发布页手动下载")
+                    }
+            }.onFailure {
+                appendTimeline("更新包下载失败，请稍后重试")
+            }
+        }
+    }
+
+    /** 「自动检查更新」开关（仅总开关打开时可见） */
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        updateManager.autoCheckEnabled = enabled
+        _updateState.value = _updateState.value.copy(autoCheck = enabled)
+    }
+
+    fun dismissUpdate() {
+        _updateState.value = _updateState.value.copy(available = null, progress = 0)
+    }
 
     private fun appendTimeline(text: String) {
         val stamp = SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date())

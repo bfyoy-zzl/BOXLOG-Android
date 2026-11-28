@@ -1,10 +1,21 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+/**
+ * 私有库检查更新用的只读 token：写在 local.properties（已被 git 忽略）里，
+ * 键名 `github.token`，构建时注入 BuildConfig，绝不把明文提交进版本库。
+ */
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+val githubToken: String = localProperties.getProperty("github.token", "")
 
 android {
     namespace = "com.boxlog.app"
@@ -19,6 +30,9 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
+
+        // 更新模块读取：UpdateConfig.effectiveToken / VERSION_NAME
+        buildConfigField("String", "GITHUB_TOKEN", "\"$githubToken\"")
     }
 
     buildTypes {
@@ -38,6 +52,8 @@ android {
 
     buildFeatures {
         compose = true
+        // 设置页「关于与更新」需要 BuildConfig.VERSION_NAME；更新模块需要注入的 token
+        buildConfig = true
     }
 
     testOptions {

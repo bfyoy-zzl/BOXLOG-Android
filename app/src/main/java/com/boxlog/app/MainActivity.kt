@@ -52,6 +52,8 @@ import com.boxlog.app.ui.theme.PanelDark
 import com.boxlog.app.ui.theme.TechBlue
 import com.boxlog.app.ui.theme.TextSecondary
 import com.boxlog.app.ui.workbench.WorkbenchScreen
+import com.boxlog.app.update.UpdateConfig
+import com.boxlog.app.update.UpdateDialog
 
 class MainActivity : ComponentActivity() {
 
@@ -63,15 +65,24 @@ class MainActivity : ComponentActivity() {
         if (debuggable && intent?.getBooleanExtra("diag_run", false) == true) {
             DiagDriver.pending = true
         }
+        val startTab = if (debuggable) tabFromIntent(intent) else Tab.WORKBENCH
         setContent {
             BoxLogTheme {
                 PermissionGate {
                     val viewModel: BoxLogViewModel = viewModel()
-                    BoxLogRoot(viewModel)
+                    BoxLogRoot(viewModel, startTab)
                 }
             }
         }
     }
+
+    /** 仅调试包：`--es start_tab settings` 直接打开某个 Tab，便于无人值守截图核对布局 */
+    private fun tabFromIntent(intent: android.content.Intent?): Tab =
+        when (intent?.getStringExtra("start_tab")) {
+            "settings" -> Tab.SETTINGS
+            "history" -> Tab.HISTORY
+            else -> Tab.WORKBENCH
+        }
 }
 
 private enum class Tab(val label: String) {
@@ -81,10 +92,11 @@ private enum class Tab(val label: String) {
 }
 
 @Composable
-private fun BoxLogRoot(viewModel: BoxLogViewModel) {
-    var tab by remember { mutableStateOf(Tab.WORKBENCH) }
+private fun BoxLogRoot(viewModel: BoxLogViewModel, initialTab: Tab = Tab.WORKBENCH) {
+    var tab by remember { mutableStateOf(initialTab) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     Scaffold(
         containerColor = InkBlack,
@@ -135,6 +147,19 @@ private fun BoxLogRoot(viewModel: BoxLogViewModel) {
                     modifier = Modifier.fillMaxSize()
                 )
             }
+        }
+    }
+
+    // 更新弹窗：总开关关闭时 updateState.available 永远为 null，不会出现
+    if (UpdateConfig.ENABLED) {
+        updateState.available?.let { info ->
+            UpdateDialog(
+                info = info,
+                downloading = updateState.downloading,
+                progress = updateState.progress,
+                onUpdate = { viewModel.downloadUpdate() },
+                onDismiss = { viewModel.dismissUpdate() }
+            )
         }
     }
 }

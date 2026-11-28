@@ -43,13 +43,22 @@ import com.boxlog.app.ui.theme.PanelDark
 import com.boxlog.app.ui.theme.TextPrimary
 import com.boxlog.app.ui.theme.TextSecondary
 import com.boxlog.app.ui.theme.WarnAmber
+import com.boxlog.app.update.UpdateConfig
+import java.util.Locale
 
+/**
+ * 设置页：按**使用频率从高到低**排 6 张卡片。
+ *
+ * 常用设置 → 画面与水印 → 扫码与防误触 → 省电与存储 → 工位指令码 → 关于与更新。
+ * 所有时长面向用户一律显示「秒」，不再出现 2000 ms 这种内部单位。
+ */
 @Composable
 fun SettingsScreen(
     viewModel: BoxLogViewModel,
     modifier: Modifier = Modifier
 ) {
     val config by viewModel.config.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var stationDraft by remember(config.stationId) { mutableStateOf(config.stationId) }
 
@@ -57,106 +66,112 @@ fun SettingsScreen(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("工位配置", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-
-        SectionCard {
+        // ---------------------------------------------------- 1. 常用设置
+        SectionCard("常用设置") {
             OutlinedTextField(
                 value = stationDraft,
                 onValueChange = {
                     stationDraft = it
                     viewModel.updateConfig { c -> c.copy(stationId = it.ifBlank { "工位01" }) }
                 },
-                label = { Text("工位号") },
+                label = { Text("工位名称") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-            Spacer(Modifier.height(12.dp))
-            LabelWithValue("截尾时长（保存时丢弃的尾部）", "${config.trimTailMs} ms")
-            Slider(
-                value = config.trimTailMs.toFloat(),
-                onValueChange = { value ->
-                    viewModel.updateConfig { c -> c.copy(trimTailMs = value.toLong()) }
-                },
-                valueRange = 1000f..3000f,
-                steps = 3
-            )
-            LabelWithValue("开录保护（前 N 秒忽略停止码）", "${config.minRecordDurationMs} ms")
-            Slider(
-                value = config.minRecordDurationMs.toFloat(),
-                onValueChange = { value ->
-                    viewModel.updateConfig { c -> c.copy(minRecordDurationMs = value.toLong()) }
-                },
-                valueRange = 1000f..8000f,
-                steps = 6
-            )
-            LabelWithValue("指令冷却", "${config.commandCooldownMs} ms")
-            Slider(
-                value = config.commandCooldownMs.toFloat(),
-                onValueChange = { value ->
-                    viewModel.updateConfig { c -> c.copy(commandCooldownMs = value.toLong()) }
-                },
-                valueRange = 1000f..8000f,
-                steps = 6
-            )
-            LabelWithValue("续录有效窗口", "${config.appendExpireMinutes} 分钟")
-            Slider(
-                value = config.appendExpireMinutes.toFloat(),
-                onValueChange = { value ->
-                    viewModel.updateConfig { c -> c.copy(appendExpireMinutes = value.toInt()) }
-                },
-                valueRange = 5f..120f,
-                steps = 22
-            )
-        }
-
-        SectionCard {
-            SwitchRow(
-                title = "异常码自动停录",
-                subtitle = "关闭时仅添加异常标签，不停止录像",
-                checked = config.autoStopOnAbnormal
-            ) { checked ->
-                viewModel.updateConfig { c -> c.copy(autoStopOnAbnormal = checked) }
+            Spacer(Modifier.height(14.dp))
+            ItemTitle("提示方式")
+            Spacer(Modifier.height(8.dp))
+            ChoiceRow {
+                AudioFeedbackMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = config.audioFeedbackMode == mode,
+                        onClick = {
+                            viewModel.updateConfig { c -> c.copy(audioFeedbackMode = mode) }
+                        },
+                        label = { Text(mode.label) }
+                    )
+                }
             }
-            SwitchRow(
-                title = "宽松运单匹配",
-                subtitle = "适配小众 / 海外仓单号；69 商品码仍会被拦截",
-                checked = config.looseWaybillMode
-            ) { checked ->
-                viewModel.updateConfig { c -> c.copy(looseWaybillMode = checked) }
-            }
+            Spacer(Modifier.height(10.dp))
             SwitchRow(
                 title = "录制环境音",
-                subtitle = "麦克风不可用时仍保存视频",
+                subtitle = "关闭后仅录画面，不录声音",
                 checked = config.recordAudio
             ) { checked ->
                 viewModel.updateConfig { c -> c.copy(recordAudio = checked) }
             }
-            SwitchRow(
-                title = "清理时保留异常视频",
-                subtitle = "自动清理不会删除带异常标签的取证视频",
-                checked = config.protectAbnormalFromCleanup
-            ) { checked ->
-                viewModel.updateConfig { c -> c.copy(protectAbnormalFromCleanup = checked) }
+            SliderRow(
+                title = "保存截尾时长",
+                subtitle = "自动裁掉扫停止码的最后几秒",
+                valueText = formatSeconds(config.trimTailMs, decimals = 1),
+                value = config.trimTailMs.toFloat(),
+                range = 1000f..3000f,
+                steps = 3
+            ) { value ->
+                viewModel.updateConfig { c -> c.copy(trimTailMs = value.toLong()) }
             }
-            Spacer(Modifier.height(10.dp))
-            LabelWithValue("省电伪息屏", if (config.dimScreenTimeoutSec == 0) "关闭" else "${config.dimScreenTimeoutSec} 秒")
-            Slider(
-                value = config.dimScreenTimeoutSec.toFloat(),
-                onValueChange = { value ->
-                    viewModel.updateConfig { c -> c.copy(dimScreenTimeoutSec = value.toInt()) }
-                },
-                valueRange = 0f..120f,
-                steps = 11
-            )
         }
 
-        SectionCard {
-            Text("录制分辨率", color = TextPrimary, fontSize = 14.sp)
+        // ---------------------------------------------------- 2. 画面与水印
+        SectionCard("画面与水印") {
+            ItemTitle("画面旋转")
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChoiceRow {
+                listOf(0, 90, 180, 270).forEach { degrees ->
+                    FilterChip(
+                        selected = config.rotationOverride == degrees,
+                        onClick = { viewModel.setViewRotation(degrees) },
+                        label = { Text("$degrees°") }
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            SwitchRow(
+                title = "左右镜像",
+                subtitle = "画面左右翻转，水印文字保持正向",
+                checked = config.mirrorFlip
+            ) { checked ->
+                viewModel.setMirrorEnabled(checked)
+            }
+            TextButton(onClick = { viewModel.resetOrientation() }) {
+                Text("恢复默认")
+            }
+            ItemTitle("水印开关")
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "实时生效，异常标签始终显示",
+                color = TextSecondary,
+                fontSize = 11.sp
+            )
+            Spacer(Modifier.height(6.dp))
+            SwitchRow(
+                title = "工位",
+                subtitle = "",
+                checked = config.showStationWatermark
+            ) { checked ->
+                viewModel.updateConfig { c -> c.copy(showStationWatermark = checked) }
+            }
+            SwitchRow(
+                title = "单号",
+                subtitle = "",
+                checked = config.showWaybillWatermark
+            ) { checked ->
+                viewModel.updateConfig { c -> c.copy(showWaybillWatermark = checked) }
+            }
+            SwitchRow(
+                title = "时间",
+                subtitle = "",
+                checked = config.showTimeWatermark
+            ) { checked ->
+                viewModel.updateConfig { c -> c.copy(showTimeWatermark = checked) }
+            }
+            Spacer(Modifier.height(6.dp))
+            ItemTitle("画质")
+            Spacer(Modifier.height(8.dp))
+            ChoiceRow {
                 VideoResolution.entries.forEach { resolution ->
                     FilterChip(
                         selected = config.videoResolution == resolution,
@@ -168,16 +183,10 @@ fun SettingsScreen(
                 }
             }
             Spacer(Modifier.height(12.dp))
-            Text("录制画幅", color = TextPrimary, fontSize = 14.sp)
+            ItemTitle("画幅")
             Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    2 to "4:3（默认）",
-                    1 to "16:9"
-                ).forEach { (mode, label) ->
+            ChoiceRow {
+                listOf(2 to "4:3", 1 to "16:9").forEach { (mode, label) ->
                     FilterChip(
                         selected = config.captureAspect == mode,
                         onClick = {
@@ -187,23 +196,77 @@ fun SettingsScreen(
                     )
                 }
             }
-            Text(
-                "修改后重新开始工作生效。",
-                color = TextSecondary,
-                fontSize = 11.sp
-            )
-            Spacer(Modifier.height(6.dp))
+            Text("重开工作后生效", color = TextSecondary, fontSize = 11.sp)
+        }
+
+        // ---------------------------------------------------- 3. 扫码与防误触
+        SectionCard("扫码与防误触") {
             SwitchRow(
-                title = "完整显示画面",
-                subtitle = "完整保留画面，多余区域留黑边",
-                checked = config.letterboxFit
+                title = "异常码自动停录",
+                subtitle = "关闭时只打标签，继续录像",
+                checked = config.autoStopOnAbnormal
             ) { checked ->
-                viewModel.updateConfig { c -> c.copy(letterboxFit = checked) }
+                viewModel.updateConfig { c -> c.copy(autoStopOnAbnormal = checked) }
             }
-            Spacer(Modifier.height(12.dp))
-            Text("自动清理", color = TextPrimary, fontSize = 14.sp)
+            SwitchRow(
+                title = "兼容小众单号",
+                subtitle = "识别非常规/海外仓单号，仍拦截商品码",
+                checked = config.looseWaybillMode
+            ) { checked ->
+                viewModel.updateConfig { c -> c.copy(looseWaybillMode = checked) }
+            }
+            SliderRow(
+                title = "防误扫保护",
+                subtitle = "开录前几秒忽略停止码",
+                valueText = formatSeconds(config.minRecordDurationMs),
+                value = config.minRecordDurationMs.toFloat(),
+                range = 1000f..8000f,
+                steps = 6
+            ) { value ->
+                viewModel.updateConfig { c -> c.copy(minRecordDurationMs = value.toLong()) }
+            }
+            SliderRow(
+                title = "防连扫冷却",
+                subtitle = "同一指令码短时间不重复触发",
+                valueText = formatSeconds(config.commandCooldownMs),
+                value = config.commandCooldownMs.toFloat(),
+                range = 1000f..8000f,
+                steps = 6
+            ) { value ->
+                viewModel.updateConfig { c -> c.copy(commandCooldownMs = value.toLong()) }
+            }
+            SliderRow(
+                title = "续录有效时间",
+                subtitle = "",
+                valueText = "${config.appendExpireMinutes} 分钟",
+                value = config.appendExpireMinutes.toFloat(),
+                range = 5f..120f,
+                steps = 22
+            ) { value ->
+                viewModel.updateConfig { c -> c.copy(appendExpireMinutes = value.toInt()) }
+            }
+        }
+
+        // ---------------------------------------------------- 4. 省电与存储
+        SectionCard("省电与存储") {
+            SliderRow(
+                title = "自动息屏省电",
+                subtitle = "",
+                valueText = if (config.dimScreenTimeoutSec == 0) {
+                    "关闭"
+                } else {
+                    "${config.dimScreenTimeoutSec} 秒"
+                },
+                value = config.dimScreenTimeoutSec.toFloat(),
+                range = 0f..120f,
+                steps = 11
+            ) { value ->
+                viewModel.updateConfig { c -> c.copy(dimScreenTimeoutSec = value.toInt()) }
+            }
+            Spacer(Modifier.height(4.dp))
+            ItemTitle("录像保留天数")
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChoiceRow {
                 listOf(7, 15, 30, 60, 0).forEach { days ->
                     FilterChip(
                         selected = config.retentionDays == days,
@@ -214,115 +277,26 @@ fun SettingsScreen(
                     )
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
+            SwitchRow(
+                title = "清理时保留异常录像",
+                subtitle = "自动清理不会删除带异常标签的取证视频",
+                checked = config.protectAbnormalFromCleanup
+            ) { checked ->
+                viewModel.updateConfig { c -> c.copy(protectAbnormalFromCleanup = checked) }
+            }
             OutlinedButton(
                 onClick = {
                     viewModel.cleanupNow()
                     Toast.makeText(context, "正在清理过期录像…", Toast.LENGTH_SHORT).show()
                 }
-            ) { Text("立即清理过期录像") }
+            ) { Text("立即清理") }
         }
 
-        Text("画面设置", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        SectionCard {
+        // ---------------------------------------------------- 5. 工位指令码
+        SectionCard("工位指令码") {
             Text(
-                "画面旋转",
-                color = TextPrimary,
-                fontSize = 14.sp
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "只旋转画面本身，App 界面固定竖屏；90°/270° 自动按等比裁剪铺满，不会拉伸。",
-                color = TextSecondary,
-                fontSize = 11.sp
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(0, 90, 180, 270).forEach { degrees ->
-                    FilterChip(
-                        selected = config.rotationOverride == degrees,
-                        onClick = {
-                            viewModel.setViewRotation(degrees)
-                        },
-                        label = { Text("$degrees°") }
-                    )
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            SwitchRow(
-                title = "左右镜像",
-                subtitle = "画面左右翻转，水印文字保持正向",
-                checked = config.mirrorFlip
-            ) { checked ->
-                viewModel.setMirrorEnabled(checked)
-            }
-            TextButton(onClick = { viewModel.resetOrientation() }) {
-                Text("恢复默认（0° / 不镜像）")
-            }
-        }
-
-        Text("水印内容", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        SectionCard {
-            Text(
-                "分项开关，关掉哪项就不画哪项（不留空行）；异常标签角标始终显示，修改后立即生效。",
-                color = TextSecondary,
-                fontSize = 12.sp
-            )
-            Spacer(Modifier.height(8.dp))
-            SwitchRow(
-                title = "工位水印",
-                subtitle = "成片左上角显示工位号",
-                checked = config.showStationWatermark
-            ) { checked ->
-                viewModel.updateConfig { c -> c.copy(showStationWatermark = checked) }
-            }
-            SwitchRow(
-                title = "单号水印",
-                subtitle = "成片左上角显示运单号",
-                checked = config.showWaybillWatermark
-            ) { checked ->
-                viewModel.updateConfig { c -> c.copy(showWaybillWatermark = checked) }
-            }
-            SwitchRow(
-                title = "时间水印",
-                subtitle = "成片左下角显示精确到秒的时间戳",
-                checked = config.showTimeWatermark
-            ) { checked ->
-                viewModel.updateConfig { c -> c.copy(showTimeWatermark = checked) }
-            }
-        }
-
-        Text("提示方式", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        SectionCard {
-            Text(
-                "语音播报适合单人作业；极速音效用短提示音，连续扫件时不拖节奏。",
-                color = TextSecondary,
-                fontSize = 12.sp
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                AudioFeedbackMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = config.audioFeedbackMode == mode,
-                        onClick = {
-                            viewModel.updateConfig { c -> c.copy(audioFeedbackMode = mode) }
-                        },
-                        label = { Text(mode.label) }
-                    )
-                }
-            }
-        }
-
-        Text("指令码中心", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        SectionCard {
-            Text(
-                "生成 A4 指令码打印图，用于打标、停录和续录。",
+                "导出 A4 贴纸，贴在桌面扫码即可控制录像",
                 color = TextSecondary,
                 fontSize = 12.sp
             )
@@ -344,18 +318,82 @@ fun SettingsScreen(
                 ) { Text("导出 PNG") }
             }
         }
+
+        // ---------------------------------------------------- 6. 关于与更新
+        SectionCard("关于与更新") {
+            LabelWithValue("当前版本", viewModel.currentVersion())
+            if (UpdateConfig.ENABLED) {
+                Spacer(Modifier.height(8.dp))
+                SwitchRow(
+                    title = "自动检查更新",
+                    subtitle = "每天最多检查一次，只下载安装包，不上传任何数据",
+                    checked = updateState.autoCheck
+                ) { enabled ->
+                    viewModel.setAutoCheckUpdates(enabled)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = { viewModel.checkForUpdate(manual = true) },
+                        enabled = !updateState.checking && !updateState.downloading
+                    ) {
+                        Text(if (updateState.checking) "检查中…" else "立即检查更新")
+                    }
+                }
+                if (updateState.available != null) {
+                    Text(
+                        "发现新版本 ${updateState.available?.version}",
+                        color = WarnAmber,
+                        fontSize = 12.sp
+                    )
+                }
+            } else {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "BOXLOG 开箱取证录像 · 本地存储，不上传",
+                    color = TextSecondary,
+                    fontSize = 11.sp
+                )
+            }
+        }
         Spacer(Modifier.height(24.dp))
     }
 }
 
+/** 面向用户的时长文案：整数不带小数点，其余保留一位 */
+internal fun formatSeconds(ms: Long, decimals: Int = 0): String {
+    val seconds = ms / 1000.0
+    return if (decimals <= 0) {
+        "${Math.round(seconds)} 秒"
+    } else {
+        String.format(Locale.CHINA, "%.${decimals}f 秒", seconds)
+    }
+}
+
 @Composable
-private fun SectionCard(content: @Composable () -> Unit) {
+private fun SectionCard(title: String, content: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(PanelDark)
             .padding(16.dp)
+    ) {
+        Text(title, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+        content()
+    }
+}
+
+@Composable
+private fun ItemTitle(title: String) {
+    Text(title, color = TextPrimary, fontSize = 14.sp)
+}
+
+@Composable
+private fun ChoiceRow(content: @Composable () -> Unit) {
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         content()
     }
@@ -374,6 +412,29 @@ private fun LabelWithValue(title: String, value: String) {
 }
 
 @Composable
+private fun SliderRow(
+    title: String,
+    subtitle: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    steps: Int,
+    onChange: (Float) -> Unit
+) {
+    Spacer(Modifier.height(6.dp))
+    LabelWithValue(title, valueText)
+    if (subtitle.isNotEmpty()) {
+        Text(subtitle, color = TextSecondary, fontSize = 11.sp)
+    }
+    Slider(
+        value = value.coerceIn(range.start, range.endInclusive),
+        onValueChange = onChange,
+        valueRange = range,
+        steps = steps
+    )
+}
+
+@Composable
 private fun SwitchRow(
     title: String,
     subtitle: String,
@@ -388,12 +449,10 @@ private fun SwitchRow(
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, color = TextPrimary, fontSize = 14.sp)
-            Text(subtitle, color = TextSecondary, fontSize = 11.sp)
+            if (subtitle.isNotEmpty()) {
+                Text(subtitle, color = TextSecondary, fontSize = 11.sp)
+            }
         }
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange
-        )
+        Switch(checked = checked, onCheckedChange = onChange)
     }
-    Spacer(Modifier.height(6.dp))
 }
