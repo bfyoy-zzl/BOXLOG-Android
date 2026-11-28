@@ -36,9 +36,13 @@ import com.boxlog.app.storage.CrashLog
 import com.boxlog.app.storage.FileNamingHelper
 import com.boxlog.app.storage.VideoRepository
 import com.boxlog.app.update.GitHubUpdateManager
+import com.boxlog.app.update.UpdateAction
+import com.boxlog.app.update.UpdateCheck
 import com.boxlog.app.update.UpdateConfig
-import com.boxlog.app.update.UpdateInfo
+import com.boxlog.app.update.UpdateUiState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -81,19 +85,6 @@ data class WorkbenchUiState(
     /** 最近一次扫码的视觉反馈（驱动边框闪烁与大号胶囊） */
     val scanFeedback: ScanFeedback? = null,
     val timeline: List<String> = emptyList()
-)
-
-/**
- * 更新检查/下载的界面状态。
- *
- * [UpdateConfig.ENABLED] 为 false 时始终是初始值，界面不会露出任何更新入口。
- */
-data class UpdateUiState(
-    val checking: Boolean = false,
-    val downloading: Boolean = false,
-    val progress: Int = 0,
-    val available: UpdateInfo? = null,
-    val autoCheck: Boolean = true
 )
 
 /**
@@ -143,6 +134,9 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _updateState = MutableStateFlow(UpdateUiState())
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
+    /** 正在跑的下载任务，取消时直接 cancel（下载循环每 64KB 检查一次协程状态） */
+    private var downloadJob: Job? = null
 
     val config: StateFlow<SessionConfig> = configStore.configFlow.stateIn(
         viewModelScope, SharingStarted.Eagerly, configStore.current
@@ -250,10 +244,22 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
         // 启动静默检查一次（24 小时冷却）。总开关关闭时这里什么都不做，不联网。
         if (UpdateConfig.ENABLED) {
             _updateState.value = _updateState.value.copy(
-                autoCheck = updateManager.autoCheckEnabled
+                autoCheck = updateManager.autoCheckEnabled,
+                lastCheckAt = updateManager.lastCheckAtMs
             )
+            // 上次下完但没装成（进程被杀 / 没给安装权限）：先把包接回来，再谈检查
+            restorePendingApk()
             checkForUpdate(manual = false)
         }
+    }
+
+    /** 从 `cache/updates/` 恢复已下载的安装包，避免用户重下一次几十 MB */
+    private fun restorePendingApk() {
+        val pending = updateManager.pendingApk() ?: return
+        _updateState.value = _updateState.value.copy(
+            readyApk = pending.second,
+            needsInstallPermission = !updateManager.canInstallPackages()
+        )
     }
 
     private fun ticker() {
@@ -634,70 +640,292 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
     fun todayFolderName(): String =
         FileNamingHelper.dayFolderName(System.currentTimeMillis())
 
-    // ------------------------------------------------------------ 检查更新
+    // ------------------------------------------------------------ 在线更新
+
+    /** 更新总开关（设置页据此决定是否露出更新区块） */
+    val updateEnabled: Boolean get() = UpdateConfig.ENABLED
 
     /** 当前安装版本号（设置页「关于与更新」展示） */
     fun currentVersion(): String = UpdateConfig.currentVersion
 
+    /** 当前安装 versionCode */
+    fun currentVersionCode(): Long = UpdateConfig.currentVersionCode
+
     /**
      * 检查更新。
      *
-     * @param manual 用户手动点击：跳过 24 小时冷却，并在失败/已最新时给出提示
+     * @param manual 用户手动点击：跳过 24 小时冷却与开关判断，并给出明确反馈
      */
     fun checkForUpdate(manual: Boolean) {
         if (!UpdateConfig.ENABLED) return
         val state = _updateState.value
         if (state.checking || state.downloading) return
         viewModelScope.launch {
-            _updateState.value = _updateState.value.copy(checking = true)
+            _updateState.value = _updateState.value.copy(
+                checking = true,
+                message = if (manual) "正在检查…" else null
+            )
             val result = updateManager.checkLatest(force = manual)
-            _updateState.value = _updateState.value.copy(checking = false)
-            result.onSuccess { info ->
-                if (info != null) {
-                    _updateState.value = _updateState.value.copy(available = info, progress = 0)
-                } else if (manual) {
-                    appendTimeline("已是最新版本 ${UpdateConfig.currentVersion}")
+            val checkedAt = updateManager.lastCheckAtMs
+            result.fold(
+                onSuccess = { outcome -> applyCheckOutcome(outcome, manual, checkedAt) },
+                onFailure = { error ->
+                    val reason = error.message?.takeIf { it.isNotBlank() } ?: "请检查网络后重试"
+                    _updateState.value = _updateState.value.copy(
+                        checking = false,
+                        lastCheckAt = checkedAt,
+                        message = if (manual) "检查更新失败：$reason" else null
+                    )
+                    if (manual) appendTimeline("检查更新失败：$reason")
                 }
-            }.onFailure {
-                if (manual) appendTimeline("检查更新失败，请检查网络后重试")
+            )
+        }
+    }
+
+    private fun applyCheckOutcome(outcome: UpdateCheck, manual: Boolean, checkedAt: Long) {
+        val current = _updateState.value
+        when (outcome) {
+            is UpdateCheck.Found -> {
+                // 之前下过同版本的包就直接接回来，省一次几十 MB 的下载
+                val ready = updateManager.downloadedApk(outcome.info.version, outcome.info.sizeBytes)
+                val sameVersion = current.available?.version == outcome.info.version
+                _updateState.value = current.copy(
+                    checking = false,
+                    available = outcome.info,
+                    readyApk = ready ?: current.readyApk,
+                    lastCheckAt = checkedAt,
+                    message = "发现新版本 ${outcome.info.version}",
+                    error = null,
+                    needsInstallPermission = (ready ?: current.readyApk) != null &&
+                        !updateManager.canInstallPackages(),
+                    // 手动检查一定弹；自动检查时用户已经点过「稍后」的同版本不再骚扰
+                    dialogDismissed = if (manual) false else current.dialogDismissed && sameVersion
+                )
+                appendTimeline("发现新版本 ${outcome.info.version}")
+            }
+
+            UpdateCheck.UpToDate -> {
+                _updateState.value = current.copy(
+                    checking = false,
+                    lastCheckAt = checkedAt,
+                    message = if (manual) "已是最新版本 ${UpdateConfig.currentVersion}" else null
+                )
+                if (manual) appendTimeline("已是最新版本 ${UpdateConfig.currentVersion}")
+            }
+
+            UpdateCheck.NoRelease -> {
+                _updateState.value = current.copy(
+                    checking = false,
+                    lastCheckAt = checkedAt,
+                    message = if (manual) "发布页还没有可用的版本" else null
+                )
+            }
+
+            UpdateCheck.NoApk -> {
+                _updateState.value = current.copy(
+                    checking = false,
+                    lastCheckAt = checkedAt,
+                    message = if (manual) "新版本还没上传安装包，请稍后再试" else null
+                )
+            }
+
+            UpdateCheck.Skipped -> {
+                _updateState.value = current.copy(checking = false)
             }
         }
     }
 
-    /** 下载并调起系统安装器 */
+    /** 下载（可重复调用：失败后按钮就是「重试」） */
     fun downloadUpdate() {
+        if (!UpdateConfig.ENABLED) return
         val info = _updateState.value.available ?: return
         if (_updateState.value.downloading) return
-        viewModelScope.launch {
-            _updateState.value = _updateState.value.copy(downloading = true, progress = 0)
-            val result = updateManager.downloadApk(info) { percent ->
-                _updateState.value = _updateState.value.copy(progress = percent)
-            }
-            _updateState.value = _updateState.value.copy(downloading = false)
-            result.onSuccess { file ->
-                if (!updateManager.canInstallPackages()) {
-                    runCatching { app.startActivity(updateManager.unknownSourcesSettingsIntent()) }
-                    appendTimeline("请先允许本应用安装未知来源应用，再点一次更新")
-                    return@onSuccess
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch {
+            _updateState.value = _updateState.value.copy(
+                downloading = true,
+                progress = 0,
+                downloadedBytes = 0L,
+                totalBytes = info.sizeBytes,
+                readyApk = null,
+                error = null,
+                needsInstallPermission = false,
+                message = null
+            )
+            try {
+                val file = updateManager.downloadApk(info) { downloaded, total, percent ->
+                    // 回调来自 IO 线程；StateFlow 本身线程安全
+                    _updateState.value = _updateState.value.copy(
+                        progress = percent,
+                        downloadedBytes = downloaded,
+                        totalBytes = total
+                    )
                 }
-                runCatching { app.startActivity(updateManager.installIntent(file)) }
-                    .onFailure {
-                        appendTimeline("无法调起安装器，请到发布页手动下载")
-                    }
-            }.onFailure {
-                appendTimeline("更新包下载失败，请稍后重试")
+                val problem = updateManager.verifyApk(file)
+                if (problem != null) {
+                    runCatching { file.delete() }
+                    _updateState.value = _updateState.value.copy(
+                        downloading = false,
+                        progress = 0,
+                        downloadedBytes = 0L,
+                        error = problem
+                    )
+                    appendTimeline(problem)
+                    return@launch
+                }
+                _updateState.value = _updateState.value.copy(
+                    downloading = false,
+                    progress = 100,
+                    downloadedBytes = file.length(),
+                    totalBytes = file.length(),
+                    readyApk = file,
+                    error = null
+                )
+                appendTimeline("更新包已下载 ${info.version}")
+                // 下载完直接推进到安装；录制中则不打扰，留给用户点「立即安装」
+                launchInstall()
+            } catch (cancel: CancellationException) {
+                _updateState.value = _updateState.value.copy(
+                    downloading = false,
+                    progress = 0,
+                    downloadedBytes = 0L,
+                    totalBytes = info.sizeBytes,
+                    message = "已取消下载"
+                )
+            } catch (t: Throwable) {
+                _updateState.value = _updateState.value.copy(
+                    downloading = false,
+                    progress = 0,
+                    downloadedBytes = 0L,
+                    error = t.message?.takeIf { it.isNotBlank() } ?: "下载失败，请重试"
+                )
             }
         }
     }
 
-    /** 「自动检查更新」开关（仅总开关打开时可见） */
+    /** 取消下载：半截包由下载器自己删掉 */
+    fun cancelDownload() {
+        downloadJob?.cancel()
+        downloadJob = null
+        val state = _updateState.value
+        if (state.downloading) {
+            _updateState.value = state.copy(
+                downloading = false,
+                progress = 0,
+                downloadedBytes = 0L,
+                totalBytes = state.available?.sizeBytes ?: 0L,
+                message = "已取消下载"
+            )
+        }
+    }
+
+    /**
+     * 拉起系统安装器。
+     *
+     * - 没给「安装未知应用」权限 → 弹窗提示 + 「去开启」，包留在 [UpdateUiState.readyApk]；
+     * - 正在录像 → 不打断，仅提示停录后再装；
+     * - 其余情况直接 startActivity，全程不跳浏览器。
+     */
+    fun installUpdate() {
+        launchInstall()
+    }
+
+    private fun launchInstall() {
+        val apk = _updateState.value.readyApk ?: return
+        val problem = updateManager.verifyApk(apk)
+        if (problem != null) {
+            runCatching { apk.delete() }
+            _updateState.value = _updateState.value.copy(
+                readyApk = null,
+                needsInstallPermission = false,
+                error = problem
+            )
+            appendTimeline(problem)
+            return
+        }
+        if (!updateManager.canInstallPackages()) {
+            _updateState.value = _updateState.value.copy(
+                needsInstallPermission = true,
+                error = null
+            )
+            return
+        }
+        if (!isIdleForInstall()) {
+            _updateState.value = _updateState.value.copy(
+                needsInstallPermission = false,
+                error = null,
+                message = "安装包已就绪，结束录像后再安装"
+            )
+            appendTimeline("安装包已就绪，结束录像后再安装")
+            return
+        }
+        val launched = runCatching { app.startActivity(updateManager.installIntent(apk)) }
+        _updateState.value = _updateState.value.copy(
+            needsInstallPermission = false,
+            error = if (launched.isFailure) "无法调起系统安装器，请稍后重试" else null
+        )
+        if (launched.isFailure) appendTimeline("无法调起系统安装器")
+    }
+
+    /** 去系统设置开「允许安装未知应用」 */
+    fun openInstallPermissionSettings() {
+        val opened = runCatching { app.startActivity(updateManager.unknownSourcesSettingsIntent()) }
+        if (opened.isFailure) {
+            _updateState.value = _updateState.value.copy(
+                error = "无法打开系统设置，请手动到「设置 → 应用 → 特殊权限」开启"
+            )
+        }
+    }
+
+    /** 弹窗主按钮的统一入口，避免 UI 层写一堆 when */
+    fun handleUpdateAction(action: UpdateAction) {
+        when (action) {
+            UpdateAction.Download, UpdateAction.Retry -> downloadUpdate()
+            UpdateAction.CancelDownload -> cancelDownload()
+            UpdateAction.Install -> installUpdate()
+            UpdateAction.OpenPermission -> openInstallPermissionSettings()
+        }
+    }
+
+    /**
+     * 回到前台时调用。
+     *
+     * 主要用途：用户在系统设置里打开「允许安装未知应用」后返回，这里立刻检测到已授权
+     * 并直接拉起安装器——不需要重新下载。
+     */
+    fun onAppResumed() {
+        if (!UpdateConfig.ENABLED) return
+        val state = _updateState.value
+        if (state.readyApk != null && state.needsInstallPermission &&
+            updateManager.canInstallPackages()
+        ) {
+            _updateState.value = state.copy(needsInstallPermission = false, error = null)
+            launchInstall()
+            return
+        }
+        checkForUpdate(manual = false)
+    }
+
+    /** 只有空闲 / 异常停录时才允许弹窗、装包，绝不打断录制 */
+    private fun isIdleForInstall(): Boolean =
+        stateMachine.state == AppState.IDLE_STOPPED || stateMachine.state == AppState.ERROR_HALTED
+
+    /** 「自动检查更新」开关 */
     fun setAutoCheckUpdates(enabled: Boolean) {
         updateManager.autoCheckEnabled = enabled
         _updateState.value = _updateState.value.copy(autoCheck = enabled)
+        if (enabled) checkForUpdate(manual = false)
     }
 
+    /** 用户点「稍后」：只关弹窗，保留 available / readyApk，设置页仍可继续 */
     fun dismissUpdate() {
-        _updateState.value = _updateState.value.copy(available = null, progress = 0)
+        _updateState.value = _updateState.value.copy(dialogDismissed = true)
+    }
+
+    /** 从设置页重新打开更新弹窗 */
+    fun showUpdateDialog() {
+        if (_updateState.value.available == null) return
+        _updateState.value = _updateState.value.copy(dialogDismissed = false)
     }
 
     private fun appendTimeline(text: String) {

@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -35,6 +36,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -47,10 +50,15 @@ import com.boxlog.app.model.VideoResolution
 import com.boxlog.app.storage.CommandCardSpec
 import com.boxlog.app.ui.BoxLogViewModel
 import com.boxlog.app.ui.theme.PanelDark
+import com.boxlog.app.ui.theme.RecordRed
+import com.boxlog.app.ui.theme.SuccessGreen
+import com.boxlog.app.ui.theme.TechBlue
 import com.boxlog.app.ui.theme.TextPrimary
 import com.boxlog.app.ui.theme.TextSecondary
 import com.boxlog.app.ui.theme.WarnAmber
-import com.boxlog.app.update.UpdateConfig
+import com.boxlog.app.update.UpdateAction
+import com.boxlog.app.update.UpdateFormat
+import com.boxlog.app.update.UpdateUiState
 import java.util.Locale
 
 /**
@@ -383,31 +391,57 @@ fun SettingsScreen(
 
         // ---------------------------------------------------- 6. 关于与更新
         SectionCard("关于与更新") {
-            LabelWithValue("当前版本", viewModel.currentVersion())
-            if (UpdateConfig.ENABLED) {
-                Spacer(Modifier.height(8.dp))
+            LabelWithValue(
+                "当前版本",
+                "v${viewModel.currentVersion()} (${viewModel.currentVersionCode()})"
+            )
+
+            if (viewModel.updateEnabled) {
+                Spacer(Modifier.height(10.dp))
                 SwitchRow(
                     title = "自动检查更新",
-                    subtitle = "每天最多检查一次，只下载安装包，不上传任何数据",
+                    subtitle = "启动时静默检查一次，24 小时内不重复；只读 GitHub 版本信息，不上传任何数据",
                     checked = updateState.autoCheck
-                ) { enabled ->
-                    viewModel.setAutoCheckUpdates(enabled)
+                ) { viewModel.setAutoCheckUpdates(it) }
+
+                Spacer(Modifier.height(6.dp))
+                UpdateActionRow(
+                    state = updateState,
+                    onCheck = { viewModel.checkForUpdate(manual = true) },
+                    onAction = { viewModel.handleUpdateAction(it) },
+                    onOpenDialog = { viewModel.showUpdateDialog() }
+                )
+
+                // 状态反馈：正在检查 / 已最新 / 无版本 / 检查失败 都写在这一行
+                val hint = when {
+                    updateState.error != null -> updateState.error
+                    updateState.message != null -> updateState.message
+                    else -> updateState.available?.let { "发现新版本 ${it.version}" }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = { viewModel.checkForUpdate(manual = true) },
-                        enabled = !updateState.checking && !updateState.downloading
-                    ) {
-                        Text(if (updateState.checking) "检查中…" else "立即检查更新")
-                    }
-                }
-                if (updateState.available != null) {
+                if (!hint.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
                     Text(
-                        "发现新版本 ${updateState.available?.version}",
-                        color = WarnAmber,
+                        hint,
+                        color = if (updateState.error != null) RecordRed else TextSecondary,
                         fontSize = 12.sp
                     )
                 }
+
+                updateState.available?.let { info ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "更新包 ${info.sizeText} · 全程应用内下载，不跳浏览器",
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "上次检查：${UpdateFormat.lastCheck(updateState.lastCheckAt)}",
+                    color = TextSecondary,
+                    fontSize = 11.sp
+                )
             } else {
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -442,6 +476,100 @@ fun SettingsScreen(
                 runCatching { context.startActivity(viewModel.shareCommandCards(preview)) }
             }
         )
+    }
+}
+
+/**
+ * 「关于与更新」的操作区：按状态显示 检查 / 下载 / 取消 / 安装 / 去开启权限。
+ *
+ * 所有按钮都只改 ViewModel 状态，不直接跳浏览器。
+ */
+@Composable
+private fun UpdateActionRow(
+    state: UpdateUiState,
+    onCheck: () -> Unit,
+    onAction: (UpdateAction) -> Unit,
+    onOpenDialog: () -> Unit
+) {
+    if (state.downloading) {
+        Column(Modifier.fillMaxWidth()) {
+            LinearProgressIndicator(
+                progress = { state.progress.coerceIn(0, 100) / 100f },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+                color = TechBlue
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    state.progressText,
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { onAction(UpdateAction.CancelDownload) }) {
+                    Text("取消下载", color = RecordRed, fontSize = 13.sp)
+                }
+            }
+        }
+        return
+    }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        when {
+            // 包已下好：直接装，或先去给权限
+            state.readyApk != null -> {
+                Button(
+                    onClick = {
+                        onAction(
+                            if (state.needsInstallPermission) UpdateAction.OpenPermission
+                            else UpdateAction.Install
+                        )
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = if (state.needsInstallPermission) WarnAmber else SuccessGreen,
+                        contentColor = Color(0xFF06231A)
+                    )
+                ) {
+                    Text(
+                        if (state.needsInstallPermission) "去开启安装权限" else "立即安装",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                OutlinedButton(onClick = onOpenDialog) { Text("详情", fontSize = 13.sp) }
+            }
+
+            // 有新版本没下：下载
+            state.available != null -> {
+                Button(onClick = { onAction(UpdateAction.Download) }) {
+                    Text(
+                        "下载并安装 ${state.available?.version}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                OutlinedButton(onClick = onOpenDialog) { Text("详情", fontSize = 13.sp) }
+            }
+
+            else -> {
+                Button(
+                    onClick = onCheck,
+                    enabled = !state.checking,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(if (state.checking) "正在检查…" else "检查更新", fontSize = 13.sp)
+                }
+            }
+        }
     }
 }
 

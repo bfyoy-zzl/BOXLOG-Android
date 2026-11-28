@@ -51,11 +51,17 @@ class VersionComparatorTest {
     }
 
     @Test
-    fun testEnabledFlagIsOffByDefault() {
-        // 预埋模块默认关闭：不联网、不露出入口
-        assertFalse(UpdateConfig.ENABLED)
+    fun testEnabledFlagAndRepoConfig() {
+        // 已正式启用：启动静默检查 + 设置页更新入口
+        assertTrue(UpdateConfig.ENABLED)
         assertEquals("bfyoy-zzl", UpdateConfig.REPO_OWNER)
         assertEquals("BOXLOG-Android", UpdateConfig.REPO_NAME)
+        // 公开库匿名访问，绝不把 token 写进版本库
+        assertEquals("", UpdateConfig.GITHUB_TOKEN)
         assertTrue(UpdateConfig.apiLatestRelease.endsWith("/releases/latest"))
+        assertEquals(
+            "https://api.github.com/repos/bfyoy-zzl/BOXLOG-Android/releases/latest",
+            UpdateConfig.apiLatestRelease
+        )
     }
 }

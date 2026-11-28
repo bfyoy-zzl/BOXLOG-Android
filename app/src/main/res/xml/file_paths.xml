@@ -3,4 +3,6 @@
     <external-path name="boxlog_movies" path="Movies/BoxLog/" />
     <external-files-path name="boxlog_files" path="." />
     <cache-path name="boxlog_cache" path="." />
+    <!-- 应用内更新：下载好的 APK 放在 cache/updates/，安装时用 FileProvider 暴露出去 -->
+    <cache-path name="updates" path="updates/" />
 </paths>

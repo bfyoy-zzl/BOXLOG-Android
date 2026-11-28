@@ -29,6 +29,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,8 +42,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.boxlog.app.model.AppState
 import com.boxlog.app.ui.BoxLogViewModel
 import com.boxlog.app.ui.history.HistoryScreen
 import com.boxlog.app.ui.settings.SettingsScreen
@@ -150,17 +155,24 @@ private fun BoxLogRoot(viewModel: BoxLogViewModel, initialTab: Tab = Tab.WORKBEN
         }
     }
 
-    // 更新弹窗：总开关关闭时 updateState.available 永远为 null，不会出现
-    if (UpdateConfig.ENABLED) {
-        updateState.available?.let { info ->
-            UpdateDialog(
-                info = info,
-                downloading = updateState.downloading,
-                progress = updateState.progress,
-                onUpdate = { viewModel.downloadUpdate() },
-                onDismiss = { viewModel.dismissUpdate() }
-            )
+    // 回到前台：主要用途是"从「允许安装未知应用」设置页返回后自动继续安装"
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.onAppResumed()
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // 更新弹窗：只在空闲 / 异常停录时弹，绝不打断正在进行的录像
+    val idle = uiState.state == AppState.IDLE_STOPPED || uiState.state == AppState.ERROR_HALTED
+    if (UpdateConfig.ENABLED && idle && updateState.dialogVisible) {
+        UpdateDialog(
+            state = updateState,
+            onAction = { viewModel.handleUpdateAction(it) },
+            onDismiss = { viewModel.dismissUpdate() }
+        )
     }
 }
 
