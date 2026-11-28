@@ -188,6 +188,9 @@ fun WorkbenchScreen(
                             width: Int,
                             height: Int
                         ) {
+                            // 运行时窗口尺寸变化（旋转/分屏/折叠）也要让 GL 视口跟上，
+                            // 否则录制中仍按旧尺寸铺满 → 拉伸。
+                            viewModel.updateDisplaySize(width, height)
                             if (!viewModel.isRecorderRunning()) {
                                 viewModel.attachDisplaySurface(holder.surface)
                             }

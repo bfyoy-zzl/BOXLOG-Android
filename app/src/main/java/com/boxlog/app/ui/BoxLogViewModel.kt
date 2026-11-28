@@ -310,6 +310,11 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
         recorder.setDisplaySurface(surface)
     }
 
+    /** 预览窗口尺寸变化：录制中也要同步，避免视口按旧尺寸把画面拉伸 */
+    fun updateDisplaySize(width: Int, height: Int) {
+        recorder.updateDisplaySize(width, height)
+    }
+
     /** 手动录单：空闲时启动；录制中切换到新单。 */
     fun manualRecord(
         waybill: String?,

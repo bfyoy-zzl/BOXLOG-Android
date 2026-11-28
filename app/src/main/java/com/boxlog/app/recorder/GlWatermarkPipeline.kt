@@ -11,7 +11,6 @@ import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLUtils
-import android.opengl.Matrix as GlMatrix
 import android.os.Handler
 import android.view.Surface
 import java.nio.ByteBuffer
@@ -93,6 +92,8 @@ class GlWatermarkPipeline(
     private var firstFrameLogged = false
 
     private var displaySurfaceRef: Surface? = null
+    /** UI 线程上报、待 GL 线程生效的预览尺寸 */
+    @Volatile private var pendingDisplaySize: IntArray? = null
     private var initialized = false
 
     private val quadVertices: FloatBuffer = ByteBuffer
@@ -217,6 +218,41 @@ class GlWatermarkPipeline(
 
     fun hasDisplaySurface(): Boolean = displayEglSurface != EGL14.EGL_NO_SURFACE
 
+    /**
+     * 预览窗口尺寸变化（运行时旋转、折叠屏展开、分屏等）。
+     *
+     * 只在 UI 线程记下待生效尺寸，真正的 EGL 查询与几何重算放到 GL 线程的 [drawFrame]，
+     * 避免跨线程碰 EGL。录制期间窗口变化如果不跟随，预览会被按旧尺寸的视口拉伸。
+     */
+    fun updateDisplaySize(width: Int, height: Int) {
+        val w = width.coerceAtLeast(1)
+        val h = height.coerceAtLeast(1)
+        if (w == displayWidth && h == displayHeight) return
+        pendingDisplaySize = intArrayOf(w, h)
+    }
+
+    private fun applyPendingDisplaySize() {
+        val pending = pendingDisplaySize ?: return
+        pendingDisplaySize = null
+        var w = pending[0]
+        var h = pending[1]
+        // 以 EGL 窗口表面的真实尺寸为准，拿不到再用视图上报值兜底
+        if (displayEglSurface != EGL14.EGL_NO_SURFACE) {
+            val size = IntArray(2)
+            EGL14.eglQuerySurface(eglDisplay, displayEglSurface, EGL14.EGL_WIDTH, size, 0)
+            EGL14.eglQuerySurface(eglDisplay, displayEglSurface, EGL14.EGL_HEIGHT, size, 1)
+            if (size[0] > 0 && size[1] > 0) {
+                w = size[0]
+                h = size[1]
+            }
+        }
+        if (w == displayWidth && h == displayHeight) return
+        displayWidth = w
+        displayHeight = h
+        geometryDirty = true
+        diag("display size changed to ${w}x$h reported=${pending[0]}x${pending[1]}")
+    }
+
     /** CameraX 的 TransformationInfo：目标旋转与缓冲区裁剪 */
     fun setTransformation(rotationDegrees: Int, cropRect: Rect?, hasCameraTransform: Boolean) {
         val normalized = normalize(rotationDegrees)
@@ -306,6 +342,8 @@ class GlWatermarkPipeline(
         }
         if (watermarkNeedsUpdate()) uploadOverlay()
 
+        applyPendingDisplaySize()
+
         if (geometryDirty) {
             encoderGeometry = buildGeometry(encoderWidth, encoderHeight, surfaceRotation = 0)
             displayGeometry = buildGeometry(displayWidth, displayHeight, displaySurfaceRotationDegrees)
@@ -392,61 +430,14 @@ class GlWatermarkPipeline(
 
         val crop = resolveCrop(surfaceWidth, surfaceHeight, viewport)
 
-        val model = FloatArray(16)
-        val rotate = FloatArray(16)
-        val translateScale = FloatArray(16)
-        val view = FloatArray(16)
-        val projection = FloatArray(16)
-        val viewModel = FloatArray(16)
-        val mvp = FloatArray(16)
-
-        // 世界坐标 = 相机缓冲区像素坐标；先抵消 stMatrix 已含的旋转。
-        GlMatrix.setRotateM(
-            rotate, 0,
-            -(180 - textureRotationDegrees).toFloat(),
-            0f, 0f, 1f
+        // 矩阵合成放在纯逻辑层（CameraMvp），单测才能守住「不含多余镜像」这条约束。
+        val mvp = CameraMvp.build(
+            captureWidth = captureWidth.toFloat(),
+            captureHeight = captureHeight.toFloat(),
+            crop = crop,
+            viewportRotation = viewport,
+            textureRotationDegrees = textureRotationDegrees
         )
-        GlMatrix.setIdentityM(translateScale, 0)
-        GlMatrix.translateM(
-            translateScale, 0,
-            captureWidth / 2f, captureHeight / 2f, 0f
-        )
-        GlMatrix.scaleM(
-            translateScale, 0,
-            captureWidth / 2f, captureHeight / 2f, 1f
-        )
-        GlMatrix.multiplyMM(model, 0, translateScale, 0, rotate, 0)
-
-        val up = when (viewport) {
-            90 -> UP_90
-            180 -> UP_180
-            270 -> UP_270
-            else -> UP_0
-        }
-        GlMatrix.setLookAtM(
-            view, 0,
-            crop.centerX, crop.centerY, 1f,
-            crop.centerX, crop.centerY, 0f,
-            up[0], up[1], up[2]
-        )
-
-        var viewportWidth = crop.width
-        var viewportHeight = crop.height
-        if (viewport % 180 != 0) {
-            viewportWidth = crop.height
-            viewportHeight = crop.width
-        }
-        GlMatrix.orthoM(
-            projection, 0,
-            -viewportWidth / 2f,
-            viewportWidth / 2f,
-            viewportHeight / 2f,
-            -viewportHeight / 2f,
-            0f, 1f
-        )
-
-        GlMatrix.multiplyMM(viewModel, 0, view, 0, model, 0)
-        GlMatrix.multiplyMM(mvp, 0, projection, 0, viewModel, 0)
         return TargetGeometry(mvp = mvp, crop = crop, viewportRotation = viewport)
     }
 
@@ -668,11 +659,6 @@ class GlWatermarkPipeline(
             0f, 0f,
             1f, 0f
         )
-
-        private val UP_0 = floatArrayOf(0f, -1f, 0f, 0f)
-        private val UP_90 = floatArrayOf(1f, 0f, 0f, 0f)
-        private val UP_180 = floatArrayOf(0f, 1f, 0f, 0f)
-        private val UP_270 = floatArrayOf(-1f, 0f, 0f, 0f)
 
         private const val CAMERA_VERTEX_SHADER = """
             attribute vec4 aPosition;

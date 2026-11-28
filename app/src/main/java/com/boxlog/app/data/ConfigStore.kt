@@ -22,8 +22,13 @@ import kotlinx.coroutines.launch
 
 private val Context.configDataStore: DataStore<Preferences> by preferencesDataStore("boxlog_config")
 
-/** 画面渲染管线的代次，用于升级时丢弃旧的手动方向/画幅设置 */
-private const val PIPELINE_VERSION = 6
+/**
+ * 画面渲染管线的代次，用于升级时丢弃旧的手动方向/画幅设置。
+ *
+ * 7：修正正交投影 bottom/top 写反导致的整幅画面垂直镜像，
+ * 升级时把手动补转与镜像复位，避免旧的补偿值把已摆正的画面再翻反。
+ */
+private const val PIPELINE_VERSION = 7
 
 /**
  * 工位配置持久化（DataStore Preferences）。

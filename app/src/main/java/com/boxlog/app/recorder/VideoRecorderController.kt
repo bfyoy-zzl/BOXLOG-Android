@@ -321,6 +321,15 @@ class VideoRecorderController(
         }
     }
 
+    /**
+     * 预览窗口尺寸变化（录制期间也要跟随）。
+     *
+     * 不跟随的话，GL 视口仍是旧宽高，画面会被按错误比例铺进新窗口 → 拉伸。
+     */
+    fun updateDisplaySize(width: Int, height: Int) {
+        glHandler.post { glPipeline.updateDisplaySize(width, height) }
+    }
+
     /** 当前画面旋转角（顺时针） */
     fun currentRotationDegrees(): Int = appliedRotation
 
