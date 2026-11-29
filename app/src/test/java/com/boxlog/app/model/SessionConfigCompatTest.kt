@@ -210,4 +210,22 @@ class SessionConfigCompatTest {
             SessionConfig(cameraFacing = CameraFacing.BACK).normalized().cameraFacing
         )
     }
+
+    @Test
+    fun testTrimTailZeroIsLegal() {
+        // 0 = 不截尾：normalized() 绝不能把它抬回 1000
+        assertEquals(0L, SessionConfig(trimTailMs = 0L).normalized().trimTailMs)
+        assertEquals(0L, SessionConfig(trimTailMs = 0L).normalized().trimTailUs)
+        assertEquals(0L, SessionConfig.MIN_TRIM_TAIL_MS)
+        // 默认值仍是 2 秒，老用户升级后行为不变
+        assertEquals(2000L, SessionConfig.DEFAULT.trimTailMs)
+    }
+
+    @Test
+    fun testTrimTailClampsToRange() {
+        assertEquals(0L, SessionConfig(trimTailMs = -3000L).normalized().trimTailMs)
+        assertEquals(3000L, SessionConfig(trimTailMs = 99_000L).normalized().trimTailMs)
+        // 500ms 一档的中间值原样保留
+        assertEquals(1500L, SessionConfig(trimTailMs = 1500L).normalized().trimTailMs)
+    }
 }

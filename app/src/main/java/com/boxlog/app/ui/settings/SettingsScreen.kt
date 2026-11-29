@@ -48,6 +48,7 @@ import com.boxlog.app.model.AppState
 import com.boxlog.app.model.AudioFeedbackMode
 import com.boxlog.app.model.CameraFacing
 import com.boxlog.app.model.SessionConfig
+import com.boxlog.app.model.TrimTailSpec
 import com.boxlog.app.model.VideoResolution
 import com.boxlog.app.storage.CommandCardSpec
 import com.boxlog.app.ui.BoxLogViewModel
@@ -171,13 +172,17 @@ fun SettingsScreen(
             }
             SliderRow(
                 title = "保存截尾时长",
-                subtitle = "丢弃扫停止码前的末尾画面",
-                valueText = formatSeconds(config.trimTailMs, decimals = 1),
+                subtitle = if (TrimTailSpec.isTrimming(config.trimTailMs)) {
+                    "丢弃扫停止码前的末尾画面"
+                } else {
+                    "不截尾，停止前的画面全部保留"
+                },
+                valueText = TrimTailSpec.label(config.trimTailMs),
                 value = config.trimTailMs.toFloat(),
-                range = 1000f..3000f,
-                steps = 3
+                range = 0f..SessionConfig.MAX_TRIM_TAIL_MS.toFloat(),
+                steps = TrimTailSpec.SLIDER_STEPS
             ) { value ->
-                viewModel.updateConfig { c -> c.copy(trimTailMs = value.toLong()) }
+                viewModel.updateConfig { c -> c.copy(trimTailMs = TrimTailSpec.snap(value)) }
             }
         }
 

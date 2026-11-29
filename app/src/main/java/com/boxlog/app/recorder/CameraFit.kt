@@ -58,21 +58,6 @@ object CameraFit {
     }
 
     /**
-     * 纹理矩阵是否已经带水平镜像（2×2 子阵行列式 < 0）。
-     *
-     * 前置摄像头的 HAL 常常直接输出镜像缓冲区（自拍预览习惯），此时 stMatrix
-     * 的 `m00*m11 - m10*m01` 为负。画面里的文字会被左右翻反，所以必须由渲染层
-     * **再翻一次抵消**；只有用户主动打开「左右镜像」时才允许最终是反的。
-     *
-     * 纯计算，可在 JVM 单测里用构造矩阵验证。
-     */
-    fun textureIsMirrored(matrix: FloatArray): Boolean {
-        if (matrix.size < 16) return false
-        val det = matrix[0] * matrix[5] - matrix[4] * matrix[1]
-        return det < 0f
-    }
-
-    /**
      * 最终视口旋转角。
      *
      * 相机直连 Surface 时，纹理矩阵已经包含传感器方向，因此这里用 CameraX 官方公式

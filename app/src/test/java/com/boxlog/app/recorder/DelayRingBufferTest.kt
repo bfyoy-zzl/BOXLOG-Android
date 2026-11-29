@@ -161,4 +161,66 @@ class DelayRingBufferTest {
         // 落盘帧 + 丢弃帧 = 输入帧
         assertEquals(120, writer.videoSamples().size + bufferedBeforeStop)
     }
+
+    @Test
+    fun testZeroTrimTail_writesEveryFrameImmediately() {
+        val writer = CapturingWriter()
+        val buffer = DelayRingBuffer(trimTailUs = 0L, writer = writer)
+
+        for (i in 0 until 120) {
+            buffer.push(videoSample(i))
+            buffer.push(audioSample(i))
+            // 不截尾时不允许有任何滞留：每推一帧就应该已经落盘
+            assertEquals("trimTail=0 时队列必须随时为空", 0, buffer.bufferedSampleCount)
+        }
+        assertEquals(120, writer.videoSamples().size)
+        assertEquals(120, writer.audioSamples().size)
+
+        buffer.stopAndDiscardTail()
+
+        assertEquals(0, buffer.bufferedSampleCount)
+        // 停止不丢尾帧：视频一帧不少，最后一帧就是刚推入的那帧
+        assertEquals(120, writer.videoSamples().size)
+        assertEquals(119L * frameDurationUs, writer.videoSamples().last().ptsUs)
+        assertTrue(writer.finished)
+    }
+
+    @Test
+    fun testZeroTrimTail_audioAheadOfVideoStillFlushed() {
+        val writer = CapturingWriter()
+        val buffer = DelayRingBuffer(trimTailUs = 0L, writer = writer)
+
+        buffer.push(videoSample(0))
+        // 音频 pts 略超最新视频帧：不截尾时也必须立刻落盘，不能被差值判断压住
+        buffer.push(audioSample(1))
+        assertEquals(1, writer.audioSamples().size)
+
+        buffer.push(videoSample(1))
+        buffer.push(audioSample(2))
+        buffer.stopAndDiscardTail()
+
+        assertEquals(2, writer.videoSamples().size)
+        assertEquals(2, writer.audioSamples().size)
+    }
+
+    @Test
+    fun testZeroTrimTail_keepsLongerThanTrimmedVariant() {
+        val trimmed = CapturingWriter()
+        val trimmedBuffer = DelayRingBuffer(trimTailUs = 2_000_000L, writer = trimmed)
+        val full = CapturingWriter()
+        val fullBuffer = DelayRingBuffer(trimTailUs = 0L, writer = full)
+
+        for (i in 0 until 300) {
+            trimmedBuffer.push(videoSample(i))
+            fullBuffer.push(videoSample(i))
+        }
+        trimmedBuffer.stopAndDiscardTail()
+        fullBuffer.stopAndDiscardTail()
+
+        assertTrue(
+            "不截尾保存的帧数必须多于截尾 2 秒",
+            full.videoSamples().size > trimmed.videoSamples().size
+        )
+        assertEquals(300, full.videoSamples().size)
+    }
 }

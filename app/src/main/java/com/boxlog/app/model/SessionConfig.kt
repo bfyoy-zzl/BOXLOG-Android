@@ -57,6 +57,7 @@ enum class AudioFeedbackMode(val label: String) {
  */
 data class SessionConfig(
     val stationId: String = "工位01",
+    /** 截尾窗口；0 = 不截尾（收到停止信号前的画面全部保留） */
     val trimTailMs: Long = 2000L,
     val minRecordDurationMs: Long = 3000L,
     val commandCooldownMs: Long = 3000L,
@@ -131,7 +132,7 @@ data class SessionConfig(
     val appendExpireMs: Long get() = appendExpireMinutes * 60_000L
 
     companion object {
-        const val MIN_TRIM_TAIL_MS = 1000L
+        const val MIN_TRIM_TAIL_MS = 0L
         const val MAX_TRIM_TAIL_MS = 3000L
         const val TRIM_TAIL_STEP_MS = 500L
 

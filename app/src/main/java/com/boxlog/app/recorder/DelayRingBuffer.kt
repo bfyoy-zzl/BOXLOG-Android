@@ -8,6 +8,9 @@ import java.util.ArrayDeque
  * 核心思想：编码器输出的帧先在内存里「滞留」trimTailMs，只有已滑出延迟窗口的帧才落盘。
  * 因此收到 STOP / 切单信号时，只需丢弃队列里剩下的最近 trimTailMs 帧并关闭写入器，
  * 保存动作是毫秒级的，完全不需要事后重编码裁剪。
+ *
+ * `trimTailUs == 0` 表示用户选择「不截尾」：帧不做任何滞留、随到随写，
+ * 停止时队列必然为空，尾部画面一帧不丢。
  */
 class DelayRingBuffer(
     private val trimTailUs: Long,
@@ -69,7 +72,11 @@ class DelayRingBuffer(
         val latest = latestVideoPtsUs ?: return
         while (queue.isNotEmpty()) {
             val head = queue.peekFirst()
-            if (latest - head.ptsUs >= trimTailUs) {
+            // trimTailUs == 0（用户选「不截尾」）时不做任何滞留：每帧随到随写，
+            // 停止时队列里没有残余，因此尾帧一帧都不会被丢弃。
+            // （此时不能只靠 `latest - head >= 0`：音频 pts 偶尔略超最新视频帧，
+            //   那个比较会把它压到队列里，停止时就白丢了。）
+            if (trimTailUs <= 0L || latest - head.ptsUs >= trimTailUs) {
                 queue.removeFirst()
                 emit(head)
             } else {
@@ -82,6 +89,7 @@ class DelayRingBuffer(
      * 截尾停止：丢弃最近 trimTailMs 的帧，关闭写入器。
      *
      * 整个过程不再向磁盘写尾部数据，保存为毫秒级操作。
+     * `trimTailUs == 0` 时队列里本来就没有滞留帧，等同「不截尾」直接收尾。
      */
     @Synchronized
     fun stopAndDiscardTail() {

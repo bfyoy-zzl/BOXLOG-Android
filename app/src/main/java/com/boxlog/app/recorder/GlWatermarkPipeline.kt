@@ -83,16 +83,15 @@ class GlWatermarkPipeline(
     /** 从 stMatrix 提取的、纹理本身已含的旋转 */
     private var textureRotationDegrees = 0
 
-    private var mirrorEnabled = false
-
     /**
-     * 纹理本身是否已带水平镜像（前置摄像头常见）。
+     * 用户「左右镜像」开关。
      *
-     * 由每帧的 `SurfaceTexture.getTransformMatrix()` 行列式判定：< 0 就说明 HAL
-     * 输出的是镜像画面。渲染时要把这一层默认镜像**抵消掉**，否则成片里的单号
-     * 文字会左右翻反；用户主动打开「左右镜像」时才保留反字效果。
+     * **唯一的镜像来源**：`uMirror` 只由它决定，不做任何自动检测。
+     * 曾经用 stMatrix 行列式判前置镜像（det < 0）是错的——后置相机的
+     * `getTransformMatrix()` 本身就带 Y 轴翻转、行列式恒为 -1，前置因为
+     * Y 翻转叠加镜像恰为 +1，按 det 判会**把后置翻反、前置不动**。
      */
-    private var textureMirrored = false
+    private var mirrorEnabled = false
     private var letterboxEnabled = false
 
     private var encoderGeometry: TargetGeometry? = null
@@ -149,9 +148,6 @@ class GlWatermarkPipeline(
         encoderHeight = height
         this.captureWidth = captureWidth
         this.captureHeight = captureHeight
-        // 换镜头 / 热重建后纹理来源变了，检测结果必须重新按新 stMatrix 判定，
-        // 否则前置的镜像标记会带到后置上，画面被莫名翻反
-        textureMirrored = false
 
         eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
         val version = IntArray(2)
@@ -317,18 +313,6 @@ class GlWatermarkPipeline(
 
     fun isMirrored(): Boolean = mirrorEnabled
 
-    /** 前置默认镜像是否正在被抵消（诊断用） */
-    fun isTextureMirrored(): Boolean = textureMirrored
-
-    /**
-     * 实际下发给 shader 的镜像符号。
-     *
-     * 纹理已镜像（前置）时，输出要再翻一次才能得到正向不反字；
-     * 用户主动打开「左右镜像」则把这一层抵消掉，最终呈现镜像画面。
-     * 两者用异或组合：`用户镜像 xor 纹理镜像`。
-     */
-    private fun effectiveMirror(): Boolean = mirrorEnabled != textureMirrored
-
     /** 保留接口：新管线固定使用 Center-Crop，不再做留边画幅。 */
     fun setLetterbox(enabled: Boolean) {
         if (letterboxEnabled == enabled) return
@@ -368,13 +352,7 @@ class GlWatermarkPipeline(
             textureRotationDegrees = detectedRotation
             geometryDirty = true
         }
-        // 前置默认镜像：行列式 < 0 → 纹理本身是反的，渲染层必须再翻一次抵消
-        val detectedMirror = CameraFit.textureIsMirrored(textureMatrix)
-        if (detectedMirror != textureMirrored) {
-            textureMirrored = detectedMirror
-            geometryDirty = true
-            diag("textureMirror=$detectedMirror（前置默认镜像已自动抵消）")
-        }
+        // 镜像只认用户的「左右镜像」开关，绝不从 stMatrix 反推（det<0 是后置的常态）
         if (watermarkNeedsUpdate()) uploadOverlay()
 
         applyPendingDisplaySize()
@@ -386,8 +364,7 @@ class GlWatermarkPipeline(
             // 每次几何重算都留痕：方向/镜像是否真正落到渲染上，只看这一行就够
             diag(
                 "geometry manual=$manualRotationDegrees mirror=$mirrorEnabled " +
-                    "textureRotation=$textureRotationDegrees textureMirror=$textureMirrored " +
-                    "effectiveMirror=${effectiveMirror()} " +
+                    "textureRotation=$textureRotationDegrees " +
                     "encoderViewport=${encoderGeometry?.viewportRotation} " +
                     "encoderCrop=${encoderGeometry?.crop} " +
                     "displayViewport=${displayGeometry?.viewportRotation} " +
@@ -510,7 +487,7 @@ class GlWatermarkPipeline(
         GLES20.glUniform1i(cameraSamplerLoc, 0)
         GLES20.glUniformMatrix4fv(cameraMvpLoc, 1, false, mvp, 0)
         GLES20.glUniformMatrix4fv(cameraMatrixLoc, 1, false, textureMatrix, 0)
-        GLES20.glUniform1f(cameraMirrorLoc, if (effectiveMirror()) -1f else 1f)
+        GLES20.glUniform1f(cameraMirrorLoc, if (mirrorEnabled) -1f else 1f)
         bindQuad(cameraPosLoc, cameraTexLoc, quadTexCoords)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)

@@ -1,7 +1,6 @@
 package com.boxlog.app.recorder
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -256,52 +255,5 @@ class CameraFitTest {
         assertEquals(1080, inner.height)
         assertEquals(0, inner.x)
         assertEquals(120 + (1440 - 1080) / 2, inner.y)
-    }
-
-    // ------------------------------------------------------------ 前置默认镜像识别
-
-    /**
-     * 用列主序 4x4 构造 stMatrix：只有左上 2x2 对镜像/旋转有意义。
-     *
-     * @param m00 x 方向缩放（负 = 水平翻转）
-     * @param m11 y 方向缩放
-     * @param m01 / m10 旋转分量
-     */
-    private fun matrix(m00: Float, m01: Float, m10: Float, m11: Float): FloatArray =
-        FloatArray(16).also {
-            it[0] = m00
-            it[1] = m01
-            it[4] = m10
-            it[5] = m11
-            it[10] = 1f
-            it[15] = 1f
-        }
-
-    @Test
-    fun testTextureIsMirrored_identityIsNotMirrored() {
-        assertFalse(CameraFit.textureIsMirrored(matrix(1f, 0f, 0f, 1f)))
-    }
-
-    @Test
-    fun testTextureIsMirrored_horizontalFlipIsMirrored() {
-        // 前置 HAL 默认输出镜像缓冲区：行列式 < 0，必须由渲染层再翻一次抵消
-        assertTrue(CameraFit.textureIsMirrored(matrix(-1f, 0f, 0f, 1f)))
-        // 上下翻转同样是镜像
-        assertTrue(CameraFit.textureIsMirrored(matrix(1f, 0f, 0f, -1f)))
-    }
-
-    @Test
-    fun testTextureIsMirrored_rotationIsNotMirrored() {
-        // 90° / 270° 旋转的行列式仍是 +1，不能误判成镜像（否则画面会被莫名翻反）
-        assertFalse(CameraFit.textureIsMirrored(matrix(0f, 1f, -1f, 0f)))
-        assertFalse(CameraFit.textureIsMirrored(matrix(0f, -1f, 1f, 0f)))
-        // 180° 旋转
-        assertFalse(CameraFit.textureIsMirrored(matrix(-1f, 0f, 0f, -1f)))
-    }
-
-    @Test
-    fun testTextureIsMirrored_shortMatrixIsSafe() {
-        assertFalse(CameraFit.textureIsMirrored(FloatArray(0)))
-        assertFalse(CameraFit.textureIsMirrored(floatArrayOf(-1f, 0f, 0f, 1f)))
     }
 }
