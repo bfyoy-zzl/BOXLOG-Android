@@ -16,6 +16,7 @@ import com.boxlog.app.data.ConfigStore
 import com.boxlog.app.model.AppState
 import com.boxlog.app.model.Bookmark
 import com.boxlog.app.model.CommandType
+import com.boxlog.app.model.LookupPolicy
 import com.boxlog.app.model.RecordingRecord
 import com.boxlog.app.model.RecordingSnapshot
 import com.boxlog.app.model.ScanEvent
@@ -374,6 +375,31 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.value = _uiState.value.copy(torchOn = false, focusLocked = false)
         refreshHistory()
     }
+
+    // ------------------------------------------------------------ 扫码反查
+
+    /**
+     * 打开扫码反查前先让出工作台相机。
+     *
+     * 只在 [AppState.WAITING_WAYBILL]（相机已开、还没录单）时需要：录像中不允许反查，
+     * 空闲态相机本来就没占用。让出过程**不改业务状态、不播报、不碰编码器**。
+     *
+     * @return true = 相机已让出，反查结束必须调 [resumeCameraAfterLookup]
+     */
+    fun pauseCameraForLookup(): Boolean {
+        if (!LookupPolicy.shouldYieldCamera(stateMachine.state)) return false
+        return recorder.pauseCameraForLookup()
+    }
+
+    /** 反查关闭后把工作台相机绑回来；状态已离开「等待扫码」时只清标记，不重绑 */
+    fun resumeCameraAfterLookup() {
+        recorder.resumeCameraAfterLookup(
+            rebind = LookupPolicy.shouldResumeCamera(stateMachine.state)
+        )
+    }
+
+    /** 录像中禁止反查，其余状态（空闲 / 异常停录 / 等待扫码）都放行 */
+    fun canOpenWaybillLookup(): Boolean = LookupPolicy.canOpen(stateMachine.state)
 
     /**
      * 底部「结束录制」：手动保存本单后回到等待扫码（**不截尾**、不受 3 秒防误扫限制）。

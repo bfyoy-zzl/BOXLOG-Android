@@ -139,6 +139,19 @@ class VideoRecorderController(
     /** 屏幕预览的 Surface 提供者（GL 初始化后才用得上） */
     private var displaySurfaceProvider: () -> Surface? = { null }
 
+    /**
+     * 工作台自己的两个相机用例 + 生命周期。
+     *
+     * 扫码反查要临时把后置主摄完整让出去（CameraX 不允许同一个 LifecycleOwner 上绑两个
+     * Preview / ImageAnalysis），所以必须留着引用，反查关掉后原样绑回来。
+     */
+    private var workbenchPreview: Preview? = null
+    private var workbenchAnalysis: ImageAnalysis? = null
+    private var workbenchLifecycleOwner: LifecycleOwner? = null
+
+    /** true = 相机已让给扫码反查；此时 running 仍为 true，业务状态与编码管线都不变 */
+    @Volatile private var cameraPausedForLookup: Boolean = false
+
     /** 当前编码画布尺寸（竖屏） */
     @Volatile private var canvasWidth: Int = 1080
     @Volatile private var canvasHeight: Int = 1440
@@ -570,11 +583,73 @@ class VideoRecorderController(
 
     fun stop() {
         running = false
+        cameraPausedForLookup = false
         synchronized(lock) {
             session?.let { finishSessionInternal(it, trimTail = false, record = null) }
             session = null
         }
         releaseInternal()
+    }
+
+    // ------------------------------------------------------------ 扫码反查的相机礼让
+
+    /**
+     * 把工作台相机临时让给扫码反查。
+     *
+     * 只 `unbind` 工作台自己的 Preview / ImageAnalysis，**不** 调 [stop]、不碰编码器、
+     * 不改业务状态——`WAITING_WAYBILL` 与扫码监听原样保留，查询关掉后绑回来即可继续待扫。
+     * 不这么做的话，CameraX 会因为同一个 LifecycleOwner 上出现第二个 Preview 而抛异常，
+     * 反查的预览拿不到帧，用户看到的就是黑屏。
+     *
+     * @return true = 相机通道已让出（调用方需要在反查结束后调 [resumeCameraAfterLookup]）
+     */
+    fun pauseCameraForLookup(): Boolean {
+        if (!running) return false
+        if (cameraPausedForLookup) return true
+        val provider = cameraProvider ?: return false
+        val preview = workbenchPreview ?: return false
+        val analysis = workbenchAnalysis ?: return false
+        cameraPausedForLookup = true
+        runCatching { provider.unbind(preview, analysis) }
+            .onFailure { diag("camera unbind for lookup failed: ${it.message}") }
+        // 让出通道前收灯：镜头马上会被另一个 LifecycleCamera 接管
+        val previous = camera
+        camera = null
+        if (previous != null) runCatching { previous.cameraControl.enableTorch(false) }
+        diag("camera paused for lookup")
+        return true
+    }
+
+    /**
+     * 反查关闭后把工作台相机绑回来，恢复待扫预览。
+     *
+     * 必须在反查自己的 use case **已经 unbind 之后**调用，否则 CameraX 会报
+     * "Attempting to bind more than one use case of the same type"。
+     *
+     * @param rebind false = 业务已离开「等待扫码」（用户在此期间停了工作），只清标记不重绑
+     */
+    fun resumeCameraAfterLookup(rebind: Boolean = true) {
+        if (!cameraPausedForLookup) return
+        cameraPausedForLookup = false
+        if (!rebind || !running) return
+        val provider = cameraProvider ?: return
+        val preview = workbenchPreview ?: return
+        val analysis = workbenchAnalysis ?: return
+        val owner = workbenchLifecycleOwner ?: return
+        runCatching {
+            val bound = provider.bindToLifecycle(
+                owner,
+                CameraSelector.DEFAULT_BACK_CAMERA,
+                preview,
+                analysis
+            )
+            camera = bound
+            if (torchRequested && bound.cameraInfo.hasFlashUnit()) {
+                bound.cameraControl.enableTorch(true)
+            }
+            if (focusLocked) focusAt(lastFocusNormX, lastFocusNormY, lockAfterFocus = true)
+        }.onFailure { diag("camera resume after lookup failed: ${it.message}") }
+        diag("camera resumed after lookup")
     }
 
     // ------------------------------------------------------------ 录制会话
@@ -1066,6 +1141,11 @@ class VideoRecorderController(
                 analysis.setAnalyzer(analysisExecutor, analyzer)
                 provider.unbindAll()
                 val bound = provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+                // 留着引用：扫码反查要让出/收回相机时必须精确解绑这两个用例
+                workbenchPreview = preview
+                workbenchAnalysis = analysis
+                workbenchLifecycleOwner = lifecycleOwner
+                cameraPausedForLookup = false
                 // 保存 Camera 引用：补光灯 / 定焦都挂在 CameraControl 上
                 camera = bound
                 runCatching {
@@ -1151,6 +1231,10 @@ class VideoRecorderController(
 
     private fun releaseInternal() {
         running = false
+        cameraPausedForLookup = false
+        workbenchPreview = null
+        workbenchAnalysis = null
+        workbenchLifecycleOwner = null
         // 统一收灯、解除定焦：暂停/退出后镜头不能继续烤着，也不能保持锁定焦点
         runCatching { resetCameraControls() }
         camera = null

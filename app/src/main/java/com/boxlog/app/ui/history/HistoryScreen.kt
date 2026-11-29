@@ -45,6 +45,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.boxlog.app.model.LookupPolicy
 import com.boxlog.app.storage.FileNamingHelper
 import com.boxlog.app.storage.VideoRepository
 import com.boxlog.app.ui.BoxLogViewModel
@@ -78,6 +80,8 @@ fun HistoryScreen(
     var filter by remember { mutableStateOf(HistoryFilter.ALL) }
     var showScan by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf<VideoRepository.Item?>(null) }
+
+    val config by viewModel.config.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) { viewModel.refreshHistory() }
 
@@ -116,7 +120,16 @@ fun HistoryScreen(
                 label = { Text("单号 / 后 4 位") },
                 singleLine = true,
                 trailingIcon = {
-                    IconButton(onClick = { showScan = true }) {
+                    IconButton(onClick = {
+                        if (viewModel.canOpenWaybillLookup()) {
+                            // 已开始工作（WAITING_WAYBILL）时工作台占着后置主摄，
+                            // 先让出通道再开反查自己的预览，否则两边抢相机 → 黑屏
+                            viewModel.pauseCameraForLookup()
+                            showScan = true
+                        } else {
+                            toast(context, LookupPolicy.BUSY_MESSAGE)
+                        }
+                    }) {
                         Icon(Icons.Filled.QrCodeScanner, contentDescription = "扫码反查")
                     }
                 }
@@ -166,12 +179,15 @@ fun HistoryScreen(
 
     if (showScan) {
         ScanWaybillDialog(
+            looseWaybillMode = config.looseWaybillMode,
             onDismiss = { showScan = false },
             onWaybill = { code ->
                 showScan = false
                 query = code
                 viewModel.searchByWaybill(code)
-            }
+            },
+            // 反查自己的 use case 解绑完成后才把工作台相机绑回来
+            onReleased = { viewModel.resumeCameraAfterLookup() }
         )
     }
 
