@@ -22,6 +22,7 @@ import com.boxlog.app.model.RecordingSnapshot
 import com.boxlog.app.model.ScanEvent
 import com.boxlog.app.model.ScanFeedback
 import com.boxlog.app.model.SessionConfig
+import com.boxlog.app.model.VideoResolution
 import com.boxlog.app.recorder.FocusMapping
 import com.boxlog.app.recorder.VideoRecorderController
 import com.boxlog.app.recorder.WatermarkOverlay
@@ -621,8 +622,45 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.value = _uiState.value.copy(stationId = configStore.current.stationId)
     }
 
-    /** 设置页「提示音量」：立即落盘并让播报器换档（滑块松手时还会调 [previewAudio] 试听） */
-    fun setAudioVolume(percent: Int) {
+    /**
+     * 设置页「画幅」：4:3 / 16:9。
+     *
+     * 画幅决定的是**相机流的比例**，必须在绑定时就把 `AspectRatioStrategy` 定下来，
+     * 所以「已开始工作但还没录单」时改它要热重建一次取景（业务状态不变、不播报）。
+     */
+    fun setCaptureAspect(mode: Int) {
+        if (configStore.current.captureAspect == mode) return
+        updateConfig { it.copy(captureAspect = mode) }
+        rebuildPipelineForCaptureConfig("画幅")
+    }
+
+    /** 设置页「画质」：换分辨率会同时改画布尺寸与码率，处理方式与画幅一致 */
+    fun setVideoResolution(resolution: VideoResolution) {
+        if (configStore.current.videoResolution == resolution) return
+        updateConfig { it.copy(videoResolution = resolution) }
+        rebuildPipelineForCaptureConfig("画质")
+    }
+
+    /**
+     * 按新配置**无感重建**取景与编码画布。
+     *
+     * 只在 `WAITING_WAYBILL`（已开始工作、等待扫码）做：此时没有会话在写文件，
+     * 重建不丢任何录像；`IDLE_STOPPED` 本来没开相机，等下次「开始工作」自然生效；
+     * `RECORDING` 在 UI 层已禁用，这里再兜一层防手快。
+     */
+    private fun rebuildPipelineForCaptureConfig(name: String) {
+        if (stateMachine.state != AppState.WAITING_WAYBILL) return
+        if (!recorder.isRunning) return
+        val ok = runCatching { recorder.rebuildPipeline() }.getOrElse {
+            CrashLog.record(app, "画幅重建", it)
+            false
+        }
+        appendTimeline(
+            if (ok) "$name 已切换，取景正在重建" else "$name 已保存，下次开始工作时生效"
+        )
+    }
+
+    /** 设置页「提示音量」：立即落盘并让播报器换档（滑块松手时还会调 [previewAudio] 试听） */    fun setAudioVolume(percent: Int) {
         updateConfig { it.copy(audioVolume = percent) }
         announcer.setVolume(configStore.current.audioVolume)
     }

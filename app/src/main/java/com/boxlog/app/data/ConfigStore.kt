@@ -103,7 +103,9 @@ class ConfigStore(private val context: Context) {
     private fun Preferences.toConfig(): SessionConfig {
         val defaults = SessionConfig.DEFAULT
         return SessionConfig(
-            stationId = this[Keys.STATION_ID] ?: defaults.stationId,
+            // 工位名允许为空：只有键缺失（从未配置）才回落 "工位01"，
+            // 用户主动清空后必须原样读出空串，否则永远删不掉默认名
+            stationId = SessionConfig.stationIdOrDefault(this[Keys.STATION_ID]),
             trimTailMs = this[Keys.TRIM_TAIL_MS] ?: defaults.trimTailMs,
             minRecordDurationMs = this[Keys.MIN_RECORD_DURATION_MS] ?: defaults.minRecordDurationMs,
             commandCooldownMs = this[Keys.COMMAND_COOLDOWN_MS] ?: defaults.commandCooldownMs,

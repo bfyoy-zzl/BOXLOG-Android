@@ -111,6 +111,35 @@ class WatermarkLayoutTest {
         assertTrue(plan.isEmpty)
     }
 
+    /** 清空工位名后：有单号时只画单号，工位不占行、也不留空行 */
+    @Test
+    fun testBlankStationKeepsOnlyWaybillLine() {
+        val plan = WatermarkLayout.plan(
+            waybill = "SF1012345678901",
+            stationId = "",
+            showWaybill = true,
+            showStation = true,
+            showTime = true
+        )
+        assertEquals("只剩单号一行", 1, plan.lines.size)
+        assertEquals("SF1012345678901", plan.lines[0].text)
+        assertTrue(plan.lines[0].primary)
+        assertTrue("时间戳仍然要画", plan.showTime)
+        assertFalse("不能留下空行占位", plan.isEmpty)
+    }
+
+    @Test
+    fun testBlankStationAndAllTextOffIsEmpty() {
+        val plan = WatermarkLayout.plan(
+            waybill = null,
+            stationId = "",
+            showWaybill = true,
+            showStation = true,
+            showTime = false
+        )
+        assertTrue(plan.isEmpty)
+    }
+
     @Test
     fun testSignatureChangesWhenSwitchChanges() {
         // 内容指纹变化才会触发位图重绘；开关必须进指纹，否则改了开关画面不更新

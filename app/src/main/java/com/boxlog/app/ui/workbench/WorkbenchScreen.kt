@@ -91,6 +91,7 @@ import com.boxlog.app.model.AppState
 import com.boxlog.app.model.CommandType
 import com.boxlog.app.model.ScanFeedback
 import com.boxlog.app.model.ScanFeedbackKind
+import com.boxlog.app.model.WorkbenchStatusText
 import com.boxlog.app.ui.BoxLogViewModel
 import com.boxlog.app.ui.WorkbenchUiState
 import com.boxlog.app.ui.theme.PanelDark
@@ -326,12 +327,12 @@ fun WorkbenchScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = buildString {
-                            append(uiState.stationId)
-                            append(" · ")
-                            append(formatDuration(uiState.elapsedMs))
-                            if (uiState.sequence > 1) append(" · 第 ${uiState.sequence} 段")
-                        },
+                        // 工位名为空时省略前缀与分隔符，绝不留下 " · 00:12.3"
+                        text = WorkbenchStatusText.subtitle(
+                            stationId = uiState.stationId,
+                            elapsedMs = uiState.elapsedMs,
+                            sequence = uiState.sequence
+                        ),
                         color = TextSecondary,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
@@ -975,13 +976,7 @@ internal fun stateLabel(state: AppState): String = when (state) {
     AppState.ERROR_HALTED -> "异常停录"
 }
 
-internal fun formatDuration(ms: Long): String {
-    val totalSec = ms / 1000
-    val m = totalSec / 60
-    val s = totalSec % 60
-    val tenth = (ms % 1000) / 100
-    return "%02d:%02d.%d".format(m, s, tenth)
-}
+internal fun formatDuration(ms: Long): String = WorkbenchStatusText.duration(ms)
 
 internal fun formatBytes(bytes: Long): String = when {
     bytes <= 0 -> "--"

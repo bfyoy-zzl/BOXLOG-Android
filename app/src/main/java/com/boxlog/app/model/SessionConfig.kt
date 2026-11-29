@@ -76,7 +76,10 @@ data class SessionConfig(
 ) {
 
     fun normalized(): SessionConfig = copy(
-        stationId = stationId.ifBlank { "工位01" },
+        // 工位名允许为空：清空后**不能**偷偷兜回 "工位01"，
+        // 否则用户永远删不掉这个默认名（水印会自动少画一行，状态条也省略前缀）。
+        // 只有"从未配置过"（字段缺失）才由 [DEFAULT] 给出 "工位01"。
+        stationId = stationId.trim(),
         trimTailMs = trimTailMs.coerceIn(MIN_TRIM_TAIL_MS, MAX_TRIM_TAIL_MS),
         minRecordDurationMs = minRecordDurationMs.coerceIn(0L, 10_000L),
         commandCooldownMs = commandCooldownMs.coerceIn(0L, 10_000L),
@@ -110,6 +113,14 @@ data class SessionConfig(
         const val AUDIO_VOLUME_STEP = 5
 
         val DEFAULT = SessionConfig()
+
+        /**
+         * 读取已落盘的工位名。
+         *
+         * 只有"键不存在"（首次安装、从未写过）才给默认名 `工位01`；
+         * 空串是用户的明确选择（清空工位），必须原样保留。
+         */
+        fun stationIdOrDefault(stored: String?): String = stored ?: DEFAULT.stationId
 
         val VALID_ROTATIONS = setOf(0, 90, 180, 270)
         /** 1 = 16:9，2 = 4:3（默认）；CameraX 未暴露 1:1 的流，暂不支持 */

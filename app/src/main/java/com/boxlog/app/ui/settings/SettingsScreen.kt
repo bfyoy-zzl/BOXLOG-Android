@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.boxlog.app.BuildConfig
+import com.boxlog.app.model.AppState
 import com.boxlog.app.model.AudioFeedbackMode
 import com.boxlog.app.model.SessionConfig
 import com.boxlog.app.model.VideoResolution
@@ -73,7 +74,10 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val config by viewModel.config.collectAsStateWithLifecycle()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    // 录像中改画幅/画质会丢帧且画布要重建，唯一必须拦住的场景
+    val recording = uiState.state == AppState.RECORDING
     val context = LocalContext.current
     var stationDraft by remember(config.stationId) { mutableStateOf(config.stationId) }
     // 指令卡：三份成品版式，预览与下载共用同一份选择
@@ -96,16 +100,30 @@ fun SettingsScreen(
     ) {
         // ---------------------------------------------------- 1. 常用设置
         SectionCard("常用设置") {
-            OutlinedTextField(
-                value = stationDraft,
-                onValueChange = {
-                    stationDraft = it
-                    viewModel.updateConfig { c -> c.copy(stationId = it.ifBlank { "工位01" }) }
-                },
-                label = { Text("工位名称") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            // 工位名称 + 紧邻的"水印"开关：改名与开关在同一个视线里，手不用跑两处
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = stationDraft,
+                    onValueChange = {
+                        // 允许清空：blank 会原样落盘，水印与状态条自行省略这一项
+                        stationDraft = it
+                        viewModel.updateConfig { c -> c.copy(stationId = it) }
+                    },
+                    label = { Text("工位名称") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(10.dp))
+                Switch(
+                    checked = config.showStationWatermark,
+                    onCheckedChange = { checked ->
+                        viewModel.updateConfig { c -> c.copy(showStationWatermark = checked) }
+                    }
+                )
+            }
             Spacer(Modifier.height(14.dp))
             ItemTitle("提示方式")
             Spacer(Modifier.height(8.dp))
@@ -189,13 +207,6 @@ fun SettingsScreen(
             ItemTitle("水印开关")
             Spacer(Modifier.height(6.dp))
             SwitchRow(
-                title = "工位",
-                subtitle = "",
-                checked = config.showStationWatermark
-            ) { checked ->
-                viewModel.updateConfig { c -> c.copy(showStationWatermark = checked) }
-            }
-            SwitchRow(
                 title = "单号",
                 subtitle = "",
                 checked = config.showWaybillWatermark
@@ -216,9 +227,8 @@ fun SettingsScreen(
                 VideoResolution.entries.forEach { resolution ->
                     FilterChip(
                         selected = config.videoResolution == resolution,
-                        onClick = {
-                            viewModel.updateConfig { c -> c.copy(videoResolution = resolution) }
-                        },
+                        enabled = !recording,
+                        onClick = { viewModel.setVideoResolution(resolution) },
                         label = { Text(resolution.label) }
                     )
                 }
@@ -230,14 +240,16 @@ fun SettingsScreen(
                 listOf(2 to "4:3", 1 to "16:9").forEach { (mode, label) ->
                     FilterChip(
                         selected = config.captureAspect == mode,
-                        onClick = {
-                            viewModel.updateConfig { c -> c.copy(captureAspect = mode) }
-                        },
+                        enabled = !recording,
+                        onClick = { viewModel.setCaptureAspect(mode) },
                         label = { Text(label) }
                     )
                 }
             }
-            Text("重开工作生效", color = TextSecondary, fontSize = 11.sp)
+            // 已开始工作（等待扫码）时切换会立刻热重建取景，只有录像中才需要拦
+            if (recording) {
+                Text("录像中不可切换", color = WarnAmber, fontSize = 11.sp)
+            }
         }
 
         // ---------------------------------------------------- 3. 扫码与防误触

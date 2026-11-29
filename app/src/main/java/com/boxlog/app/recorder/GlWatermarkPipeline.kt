@@ -599,6 +599,9 @@ class GlWatermarkPipeline(
 
     fun release() {
         if (!initialized && eglDisplay == EGL14.EGL_NO_DISPLAY) return
+        // 纹理/着色器必须在解绑 EGLContext **之前**删除，否则 GL 调用会被静默丢弃。
+        // 画幅热重建会反复 initGl，不删就会一路累积显存。
+        deleteGlObjects()
         if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
             EGL14.eglMakeCurrent(
                 eglDisplay,
@@ -629,6 +632,22 @@ class GlWatermarkPipeline(
             EGL14.eglTerminate(eglDisplay)
             eglDisplay = EGL14.EGL_NO_DISPLAY
         }
+        initialized = false
+    }
+
+    /** 释放纹理与着色器程序；调用时当前 EGLContext 必须仍然有效 */
+    private fun deleteGlObjects() {
+        if (eglContext == EGL14.EGL_NO_CONTEXT) return
+        runCatching {
+            if (oesTextureId != 0) GLES20.glDeleteTextures(1, intArrayOf(oesTextureId), 0)
+            if (overlayTextureId != 0) GLES20.glDeleteTextures(1, intArrayOf(overlayTextureId), 0)
+            if (cameraProgram != 0) GLES20.glDeleteProgram(cameraProgram)
+            if (overlayProgram != 0) GLES20.glDeleteProgram(overlayProgram)
+        }
+        oesTextureId = 0
+        overlayTextureId = 0
+        cameraProgram = 0
+        overlayProgram = 0
         initialized = false
     }
 

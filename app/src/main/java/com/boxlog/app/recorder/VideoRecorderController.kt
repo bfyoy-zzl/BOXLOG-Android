@@ -11,18 +11,23 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaRecorder
+import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.util.Log
 import android.view.Display
 import android.view.Surface
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
@@ -69,6 +74,8 @@ class VideoRecorderController(
 
     private val glThread = HandlerThread("BoxLogGl").apply { start() }
     private val glHandler = Handler(glThread.looper)
+    /** 定焦轮询 / 主线程回调统一走这里（CameraX 的对焦回调也在主线程） */
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val audioExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "BoxLogAudio").apply { isDaemon = true }
     }
@@ -127,6 +134,30 @@ class VideoRecorderController(
 
     /** 是否处于锁定对焦（定焦）状态 */
     @Volatile private var focusLocked: Boolean = false
+
+    /**
+     * 相机上报的**最新一帧**真实焦距（屈光度 1/m）。
+     *
+     * 锁焦不能再靠"AF_MODE_AUTO 假装停住"——小米 / 高通等 HAL 会自己重新搜索。
+     * 只有拿到这个值后用 `CONTROL_AF_MODE_OFF + LENS_FOCUS_DISTANCE` 物理断开对焦闭环，
+     * 镜头才真的不动。-1 表示还没拿到（相机尚未出帧）。
+     */
+    @Volatile private var lastLensFocusDistance: Float = -1f
+
+    /** 最新一帧的 `CONTROL_AF_STATE`，用来判断"已经合焦"，避免取到拉风箱途中的中间值 */
+    @Volatile private var lastAfState: Int = -1
+
+    /** 当前真正下发给硬件的屈光度；-1 = 未锁定 */
+    @Volatile private var lockedFocusDistance: Float = -1f
+
+    /** 管线代次：热重建时自增，旧的后台线程据此静默退出，不会误报"管线失败" */
+    @Volatile private var pipelineEpoch: Int = 0
+
+    /** 热重建窗口：期间 GL 回调一律跳过，避免已释放的管线抛异常误判为失败 */
+    @Volatile private var pipelineRestarting: Boolean = false
+
+    /** 工作台扫码分析器：热重建要原样复用，不能重新 new 一个（ML Kit 会重复占资源） */
+    private var workbenchAnalyzer: ImageAnalysis.Analyzer? = null
 
     /** 最近一次对焦点的缓冲区归一化坐标：定焦按钮直接复用它，不必让用户再点一次 */
     @Volatile private var lastFocusNormX: Float = 0.5f
@@ -199,6 +230,8 @@ class VideoRecorderController(
     ) {
         if (running) return
         this.displaySurfaceProvider = displaySurfaceProvider
+        // 热重建（换画幅 / 画质）要原样复用同一个 analyzer 与 LifecycleOwner
+        this.workbenchAnalyzer = analyzer
         cameraTransformRotation = -1
         cameraTransformCrop = null
         cameraHasTransform = true
@@ -211,6 +244,11 @@ class VideoRecorderController(
         latestVideoPtsUs = -1L
         audioSamplesWritten = 0L
         analysisSize = ""
+        lastLensFocusDistance = -1f
+        lastAfState = -1
+        lockedFocusDistance = -1f
+        pipelineRestarting = false
+        pipelineEpoch++
         // 编码器不能在这里建：画布尺寸必须等相机给出**真实缓冲区尺寸**后才能定，
         // 提前用"设置里选的比例"建画布正是历史上画面被拉伸的根源。
         runCatching { File(context.filesDir, "camera_pipeline.log").writeText("") }
@@ -288,8 +326,11 @@ class VideoRecorderController(
                 "transformCrop=$cameraTransformCrop hasCameraTransform=$cameraHasTransform"
         )
 
-        startVideoDrainThread(encoder)
-        if (config.recordAudio) startAudioPipeline()
+        // 新管线就绪：允许 GL 帧继续渲染（热重建期间被抑制）
+        pipelineRestarting = false
+        val epoch = ++pipelineEpoch
+        startVideoDrainThread(encoder, epoch)
+        if (config.recordAudio) startAudioPipeline(epoch)
     }
 
     /**
@@ -312,8 +353,9 @@ class VideoRecorderController(
 
     /** 单帧渲染：异常只上报一次并落盘，绝不让 GL 线程崩溃 */
     private fun safeGlFrame() {
-        try {
-            // 预览表面可能晚于管线就绪（SurfaceView 还没 create），这里补挂一次，
+        // 热重建窗口内旧 GL 管线已被释放，此时到达的帧必须直接丢掉
+        if (pipelineRestarting || !running) return
+        try {            // 预览表面可能晚于管线就绪（SurfaceView 还没 create），这里补挂一次，
             // 否则会出现"录制正常但屏幕全黑"。
             if (!glPipeline.hasDisplaySurface()) {
                 displaySurfaceProvider()?.let { glPipeline.setDisplaySurface(it) }
@@ -323,6 +365,7 @@ class VideoRecorderController(
                 renderWatermark()
             }
         } catch (t: Throwable) {
+            if (pipelineRestarting) return
             if (!glFailureReported) {
                 glFailureReported = true
                 failPipeline("画面渲染已停止", t, "GL 帧渲染")
@@ -334,6 +377,7 @@ class VideoRecorderController(
     private fun failPipeline(message: String, error: Throwable? = null, tag: String = "录制管线") {
         if (!running || pipelineFailureReported) return
         pipelineFailureReported = true
+        pipelineRestarting = false
         running = false
         error?.let { CrashLog.record(context, tag, it) }
         synchronized(lock) {
@@ -388,8 +432,8 @@ class VideoRecorderController(
      * 锁定对焦（定焦）总开关。
      *
      * 开启：用**最近一次点击的对焦点**（没点过就是画面中心）触发一次 AF，
-     * 并在合焦后把 `CONTROL_AF_MODE` 钉成 `AUTO`，让小米/高通 HAL 不再用
-     * `CONTINUOUS_VIDEO` 在手进出画面时偷偷拉风箱；
+     * 合焦后按相机上报的真实 `LENS_FOCUS_DISTANCE` 把 `CONTROL_AF_MODE` 钉成 `OFF`，
+     * 物理断开对焦马达 —— 手在镜头前晃动也不会再拉风箱；
      * 关闭：清掉 capture request 覆写并交还连续自动对焦。
      */
     fun setFocusLocked(locked: Boolean) {
@@ -399,12 +443,15 @@ class VideoRecorderController(
             focusAt(lastFocusNormX, lastFocusNormY, lockAfterFocus = true)
         } else {
             releaseFocusLock(cam)
-            diag("focus unlocked")
+            diag("focus unlocked, distance reset")
         }
     }
 
     /**
      * 点击画面任意位置对焦（归一化坐标 0f..1f，原点左上）。
+     *
+     * 已锁定定焦时点击新位置 = 重定焦：先撤掉上一轮的 `AF_MODE_OFF`（否则 HAL 不响应
+     * AF_TRIGGER），对新的点做单次合焦，拿到新的屈光度后再重新钉死。
      *
      * @param lockAfterFocus true = 单次对焦后锁定（定焦）；false = 3 秒后自动恢复连续对焦
      * @return 相机已就绪并成功下发了对焦请求
@@ -415,6 +462,9 @@ class VideoRecorderController(
         val y = normY.coerceIn(0f, 1f)
         lastFocusNormX = x
         lastFocusNormY = y
+
+        // 锁焦状态下重新点按：必须先撤掉 AF_MODE_OFF 覆写，否则单次 AF 触发不会生效
+        if (lockAfterFocus) clearFocusRequestOptions(cam)
 
         // 坐标已是「相机缓冲区归一化坐标」，SurfaceOrientedMeteringPointFactory
         // 只做一次归一化换算，不会再叠加旋转，正好对上
@@ -440,8 +490,8 @@ class VideoRecorderController(
                 future.addListener(
                     {
                         val ok = runCatching { future.get().isFocusSuccessful }.getOrDefault(false)
+                        diag("focus converged at (${fmt(x)}, ${fmt(y)}) success=$ok, waiting distance")
                         freezeAutoFocus(cam)
-                        diag("focus locked at (${fmt(x)}, ${fmt(y)}) success=$ok afMode=CONTROL_AF_MODE_AUTO")
                     },
                     ContextCompat.getMainExecutor(context)
                 )
@@ -456,11 +506,75 @@ class VideoRecorderController(
     }
 
     /**
-     * 合焦后把 AF 模式钉成 `AUTO`：重复请求里没有 AF_TRIGGER，镜头就停在当前位置，
-     * 既不会被 `CONTINUOUS_VIDEO` 反复找焦点，也不会因为物体移动而失焦。
+     * 合焦后断开自动对焦马达。
+     *
+     * 先确认机型是否支持 `CONTROL_AF_MODE_OFF`（小米 14 等主流机型都支持）；
+     * 支持就等 `LENS_FOCUS_DISTANCE` 稳定后下发 `AF_MODE_OFF + 该屈光度`，
+     * 不支持才降级回 `CONTROL_AF_MODE_AUTO`（只能让 HAL 不再主动搜索，效果弱一些）。
      */
-    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
     private fun freezeAutoFocus(cam: Camera) {
+        if (!focusLocked) return
+        if (!supportsAfOff()) {
+            diag("CONTROL_AF_MODE_OFF unsupported, fallback CONTROL_AF_MODE_AUTO")
+            applyAutoAfFallback(cam)
+            return
+        }
+        awaitFocusDistanceThenLock(cam, attempt = 0)
+    }
+
+    /**
+     * 轮询等待真实焦距。
+     *
+     * `startFocusAndMetering` 的回调比 `onCaptureCompleted` 早上报，此时拿到的可能还是
+     * 上一帧的旧值；所以要等到「AF 状态已合焦」或「等够 600ms」，且距离 >= 0 才下发。
+     */
+    private fun awaitFocusDistanceThenLock(cam: Camera, attempt: Int) {
+        if (!focusLocked) return
+        val distance = lastLensFocusDistance
+        val settled = lastAfState == CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED ||
+            lastAfState == CameraMetadata.CONTROL_AF_STATE_PASSIVE_FOCUSED
+        when {
+            distance >= 0f && (settled || attempt >= FOCUS_SETTLE_MAX_ATTEMPTS) ->
+                applyManualFocus(cam, distance)
+
+            attempt >= FOCUS_SETTLE_MAX_ATTEMPTS -> {
+                diag("focus distance unavailable after ${attempt * FOCUS_POLL_INTERVAL_MS}ms, " +
+                    "fallback CONTROL_AF_MODE_AUTO")
+                applyAutoAfFallback(cam)
+            }
+
+            else -> mainHandler.postDelayed(
+                { awaitFocusDistanceThenLock(cam, attempt + 1) },
+                FOCUS_POLL_INTERVAL_MS
+            )
+        }
+    }
+
+    /** 真的把对焦马达关掉：`AF_MODE_OFF` + 固定屈光度，之后任何物体移动都不会改变焦点 */
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
+    private fun applyManualFocus(cam: Camera, distance: Float) {
+        if (!focusLocked) return
+        val diopter = distance.coerceAtLeast(0f)
+        runCatching {
+            val options = CaptureRequestOptions.Builder()
+                .setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AF_MODE,
+                    CameraMetadata.CONTROL_AF_MODE_OFF
+                )
+                .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, diopter)
+                .build()
+            Camera2CameraControl.from(cam.cameraControl).setCaptureRequestOptions(options)
+            lockedFocusDistance = diopter
+            diag(
+                "focus locked afMode=CONTROL_AF_MODE_OFF " +
+                    "LENS_FOCUS_DISTANCE=${fmt(diopter)} (≈${formatFocusMeters(diopter)})"
+            )
+        }.onFailure { CrashLog.record(context, "定焦锁定", it) }
+    }
+
+    /** 低端机不支持 AF_MODE_OFF 时的降级：AUTO 模式 + 无 AF_TRIGGER，镜头停在原位 */
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
+    private fun applyAutoAfFallback(cam: Camera) {
         runCatching {
             val options = CaptureRequestOptions.Builder()
                 .setCaptureRequestOption(
@@ -469,12 +583,51 @@ class VideoRecorderController(
                 )
                 .build()
             Camera2CameraControl.from(cam.cameraControl).setCaptureRequestOptions(options)
-        }.onFailure { CrashLog.record(context, "定焦锁定", it) }
+            lockedFocusDistance = -1f
+            diag("focus locked (soft) afMode=CONTROL_AF_MODE_AUTO")
+        }.onFailure { CrashLog.record(context, "定焦降级", it) }
+    }
+
+    /** 后置摄像头是否支持物理关闭自动对焦（决定能否真正锁死） */
+    private fun supportsAfOff(): Boolean = runCatching {
+        val info = camera?.cameraInfo ?: return@runCatching false
+        val modes = Camera2CameraInfo.from(info)
+            .getCameraCharacteristic(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+        modes?.contains(CameraMetadata.CONTROL_AF_MODE_OFF) == true
+    }.getOrDefault(false)
+
+    /**
+     * 每帧采集真实焦距。
+     *
+     * 只读 capture result、不加任何请求，开销可以忽略；但它是「真正锁死焦点」的前提：
+     * `LENS_FOCUS_DISTANCE` 只有相机自己知道，必须从回调里取。
+     */
+    private val focusProbe = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult
+        ) {
+            runCatching {
+                result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { if (it >= 0f) lastLensFocusDistance = it }
+                result.get(CaptureResult.CONTROL_AF_STATE)?.let { lastAfState = it }
+            }
+        }
+    }
+
+    /** 撤掉 AF / 焦距覆写，让下一次 startFocusAndMetering 能重新触发 */
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
+    private fun clearFocusRequestOptions(cam: Camera) {
+        lockedFocusDistance = -1f
+        runCatching { Camera2CameraControl.from(cam.cameraControl).clearCaptureRequestOptions() }
+            .onFailure { CrashLog.record(context, "清除定焦覆写", it) }
     }
 
     /** 解除定焦：清掉 capture request 覆写，回落到 CameraX 的连续自动对焦 */
     @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
     private fun releaseFocusLock(cam: Camera) {
+        lockedFocusDistance = -1f
+        lastAfState = -1
         runCatching { Camera2CameraControl.from(cam.cameraControl).clearCaptureRequestOptions() }
             .onFailure { CrashLog.record(context, "解除定焦", it) }
         runCatching { cam.cameraControl.cancelFocusAndMetering() }
@@ -496,9 +649,15 @@ class VideoRecorderController(
 
     private fun fmt(value: Float): String = String.format(java.util.Locale.US, "%.3f", value)
 
+    /** 屈光度换算成焦距，日志里比"3.7 屈光度"直观 */
+    private fun formatFocusMeters(diopter: Float): String =
+        if (diopter <= 0f) "无穷远"
+        else String.format(java.util.Locale.US, "%.2fm", 1f / diopter)
+
     private fun resetCameraControls() {
         torchRequested = false
         focusLocked = false
+        lockedFocusDistance = -1f
         val cam = camera ?: return
         runCatching { cam.cameraControl.enableTorch(false) }
         // 定焦锁定会往 capture request 里塞 AF_MODE 覆写，退出时必须清掉，
@@ -650,6 +809,64 @@ class VideoRecorderController(
             if (focusLocked) focusAt(lastFocusNormX, lastFocusNormY, lockAfterFocus = true)
         }.onFailure { diag("camera resume after lookup failed: ${it.message}") }
         diag("camera resumed after lookup")
+    }
+
+    // ------------------------------------------------------------ 画幅 / 画质热重建
+
+    /**
+     * 按**最新配置**无感重建相机绑定与编码画布（换 4:3 / 16:9、换画质时用）。
+     *
+     * 为什么必须真重建：画幅是向 CameraX 申请流的 `AspectRatioStrategy`，绑定时就定了；
+     * 画布尺寸又只能由真实缓冲区尺寸推出。二者都变不了"只改一个参数"，只能解绑重绑。
+     *
+     * 约束（避免破坏业务）：
+     * - 只在「已开始工作但未录像」时允许（session == null），录制中重建会丢帧；
+     * - **不改业务状态、不播报**：`running` 只在重建窗口内短暂置 false，随后恢复；
+     * - 复用 `stop()` 的释放路径，音视频后台线程按代次自然退出，不会误报管线失败；
+     * - 保留用户的补光 / 定焦意图，重绑后自动补发。
+     *
+     * @return true = 已发起重建
+     */
+    fun rebuildPipeline(): Boolean {
+        if (!running) return false
+        if (cameraPausedForLookup) return false
+        val owner = workbenchLifecycleOwner ?: return false
+        val analyzer = workbenchAnalyzer ?: return false
+        synchronized(lock) { if (session != null) return false }
+
+        val config = configProvider().normalized()
+        val keepTorch = torchRequested
+        val keepFocusLocked = focusLocked
+        val keepX = lastFocusNormX
+        val keepY = lastFocusNormY
+
+        diag(
+            "pipeline rebuild start aspect=${config.captureAspect} " +
+                "resolution=${config.videoResolution.name}"
+        )
+
+        // 先标记重建窗口：旧管线释放期间到达的 GL 帧与旧的编解码线程都要被静默丢弃
+        pipelineRestarting = true
+        pipelineEpoch++
+        running = false
+        releaseInternal()
+
+        torchRequested = keepTorch
+        focusLocked = keepFocusLocked
+        lastFocusNormX = keepX
+        lastFocusNormY = keepY
+        running = true
+
+        return runCatching {
+            startCamera(owner, analyzer)
+            true
+        }.getOrElse {
+            pipelineRestarting = false
+            running = false
+            CrashLog.record(context, "画幅重建", it)
+            onPipelineFailed("画面重建失败，请重新开始工作")
+            false
+        }
     }
 
     // ------------------------------------------------------------ 录制会话
@@ -821,11 +1038,12 @@ class VideoRecorderController(
 
     // ------------------------------------------------------------ 视频编码
 
-    private fun startVideoDrainThread(encoder: MediaCodec) {
+    private fun startVideoDrainThread(encoder: MediaCodec, epoch: Int) {
         Thread({
             val info = MediaCodec.BufferInfo()
             var formatKnown = false
-            while (running) {
+            // 代次不一致说明管线已被热重建替换：老线程安静退出，绝不能上报管线失败
+            while (running && epoch == pipelineEpoch) {
                 try {
                     when (val index = encoder.dequeueOutputBuffer(info, 10_000)) {
                         MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
@@ -870,6 +1088,7 @@ class VideoRecorderController(
                         }
                     }
                 } catch (t: Throwable) {
+                    if (epoch != pipelineEpoch) break
                     failPipeline("视频编码已停止", t, "视频编码")
                     break
                 }
@@ -890,11 +1109,12 @@ class VideoRecorderController(
 
     // ------------------------------------------------------------ 音频管线
 
-    private fun startAudioPipeline() {
+    private fun startAudioPipeline(epoch: Int) {
         audioExecutor.execute {
             try {
                 val record = buildAudioRecord()
                 if (record == null) {
+                    if (epoch != pipelineEpoch) return@execute
                     audioFailed = true
                     audioConfig = null
                     synchronized(lock) { session?.let { attachWriterIfPossible(it) } }
@@ -919,6 +1139,14 @@ class VideoRecorderController(
                 }
                 encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 encoder.start()
+                if (epoch != pipelineEpoch) {
+                    // 期间管线被热重建替换：这一个音频实例已经过时，立刻收拾干净
+                    runCatching { record.stop() }
+                    runCatching { record.release() }
+                    runCatching { encoder.stop() }
+                    runCatching { encoder.release() }
+                    return@execute
+                }
                 audioEncoder = encoder
                 audioConfig = AacCodecConfig.forAacLc(AUDIO_SAMPLE_RATE, AUDIO_CHANNELS)
                 synchronized(lock) { session?.let { attachWriterIfPossible(it) } }
@@ -926,7 +1154,7 @@ class VideoRecorderController(
 
                 val pcm = ShortArray(AAC_FRAME_BYTES / 2)
                 val info = MediaCodec.BufferInfo()
-                while (running) {
+                while (running && epoch == pipelineEpoch) {
                     val read = record.read(pcm, 0, pcm.size)
                     if (read <= 0) continue
                     feedAudioEncoder(encoder, pcm, read)
@@ -936,6 +1164,8 @@ class VideoRecorderController(
                 encoder.stop()
                 encoder.release()
             } catch (t: Throwable) {
+                // 老代次的线程被打断属于正常收尾，不能把新管线标记成"音频失败"
+                if (epoch != pipelineEpoch) return@execute
                 audioFailed = true
                 audioConfig = null
                 runCatching { audioRecord?.release() }
@@ -1074,14 +1304,19 @@ class VideoRecorderController(
                         "targetRotation=$targetRotation captureAspect=${configProvider().captureAspect}"
                 )
                 val aspectStrategy = aspectStrategyFor(configProvider().captureAspect)
-                val preview = Preview.Builder()
+                val previewBuilder = Preview.Builder()
                     .setTargetRotation(targetRotation)
                     .setResolutionSelector(
                         ResolutionSelector.Builder()
                             .setAspectRatioStrategy(aspectStrategy)
                             .build()
                     )
-                    .build()
+                // 挂一个轻量 session 回调：持续记录每帧的真实焦距与 AF 状态。
+                // 定焦要拿这个值做 CONTROL_AF_MODE_OFF + LENS_FOCUS_DISTANCE，
+                // 没有它就只能"假装"锁定，小米等 HAL 会自己重新搜索焦点。
+                Camera2Interop.Extender(previewBuilder)
+                    .setSessionCaptureCallback(focusProbe)
+                val preview = previewBuilder.build()
                 preview.setSurfaceProvider { request ->
                     val bufferWidth = request.resolution.width
                     val bufferHeight = request.resolution.height
@@ -1270,6 +1505,10 @@ class VideoRecorderController(
 
         /** 普通点击对焦后多久恢复连续自动对焦（秒） */
         private const val FOCUS_AUTO_CANCEL_SEC = 3L
+
+        /** 合焦后等待真实焦距的轮询间隔与上限（12 × 50ms = 600ms） */
+        private const val FOCUS_POLL_INTERVAL_MS = 50L
+        private const val FOCUS_SETTLE_MAX_ATTEMPTS = 12
 
         /** 缓冲区尺寸未知时的兜底画面比例（3:4 竖屏） */
         private const val DEFAULT_UPRIGHT_ASPECT = 3f / 4f

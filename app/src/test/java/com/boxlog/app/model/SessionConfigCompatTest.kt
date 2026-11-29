@@ -121,4 +121,28 @@ class SessionConfigCompatTest {
             assertEquals(v, SessionConfig(audioVolume = v).normalized().audioVolume)
         }
     }
+
+    // ------------------------------------------------------------ 工位名可为空
+
+    /** 清空工位后必须原样保存空串，不能又被兜回 "工位01" */
+    @Test
+    fun testBlankStationIdSurvivesNormalization() {
+        assertEquals("", SessionConfig(stationId = "").normalized().stationId)
+        assertEquals("", SessionConfig(stationId = "   ").normalized().stationId)
+    }
+
+    @Test
+    fun testStationIdIsTrimmedButNotEmpty() {
+        assertEquals("A区3号", SessionConfig(stationId = "  A区3号  ").normalized().stationId)
+    }
+
+    @Test
+    fun testDefaultStationIdOnlyWhenKeyMissing() {
+        // 键不存在（首次安装）→ 默认名
+        assertEquals("工位01", SessionConfig.stationIdOrDefault(null))
+        // 用户主动清空 → 空串，绝不能"帮忙"填回来
+        assertEquals("", SessionConfig.stationIdOrDefault(""))
+        assertEquals("工位02", SessionConfig.stationIdOrDefault("工位02"))
+        assertEquals("工位01", SessionConfig.DEFAULT.stationId)
+    }
 }
