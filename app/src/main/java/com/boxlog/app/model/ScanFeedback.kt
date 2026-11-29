@@ -33,6 +33,18 @@ data class ScanFeedback(
     companion object {
 
         /**
+         * 反馈的有效期：超过这个时间就不再补播。
+         *
+         * 反馈是"刚刚扫到"的一次性事件，`WorkbenchScreen` 切 Tab 回来重新进入组合时
+         * 会重跑 `LaunchedEffect`，没有这道校验就会把几秒前的旧提示又弹一遍。
+         */
+        const val MAX_DISPLAY_AGE_MS = 1_500L
+
+        /** 这条反馈是否还在展示窗口内：切回工作台时用它挡掉几秒前的旧提示 */
+        fun isFresh(timestampMs: Long, nowMs: Long): Boolean =
+            nowMs - timestampMs <= MAX_DISPLAY_AGE_MS
+
+        /**
          * 按「当前状态 + 识别结果」推导反馈。
          *
          * 返回 null 表示这次扫描不会产生任何动作，也就不打扰用户

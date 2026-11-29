@@ -121,6 +121,28 @@ fun SettingsScreen(
                 }
             }
             Spacer(Modifier.height(10.dp))
+            SliderRow(
+                title = "提示音量",
+                subtitle = if (config.audioFeedbackMode == AudioFeedbackMode.MUTE) {
+                    "当前为静音，切到语音或极速音效后生效"
+                } else {
+                    "松开滑块会试听一声"
+                },
+                valueText = "${config.audioVolume}%",
+                value = config.audioVolume.toFloat(),
+                range = SessionConfig.MIN_AUDIO_VOLUME.toFloat()..
+                    SessionConfig.MAX_AUDIO_VOLUME.toFloat(),
+                steps = (SessionConfig.MAX_AUDIO_VOLUME - SessionConfig.MIN_AUDIO_VOLUME) /
+                    SessionConfig.AUDIO_VOLUME_STEP - 1,
+                enabled = config.audioFeedbackMode != AudioFeedbackMode.MUTE,
+                onChange = { value ->
+                    val stepped = (value / SessionConfig.AUDIO_VOLUME_STEP).toInt() *
+                        SessionConfig.AUDIO_VOLUME_STEP
+                    viewModel.setAudioVolume(stepped)
+                },
+                onFinished = { viewModel.previewAudio() }
+            )
+            Spacer(Modifier.height(10.dp))
             SwitchRow(
                 title = "录制环境音",
                 subtitle = "",
@@ -591,6 +613,8 @@ private fun SliderRow(
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     steps: Int,
+    enabled: Boolean = true,
+    onFinished: () -> Unit = {},
     onChange: (Float) -> Unit
 ) {
     Spacer(Modifier.height(6.dp))
@@ -602,7 +626,9 @@ private fun SliderRow(
         value = value.coerceIn(range.start, range.endInclusive),
         onValueChange = onChange,
         valueRange = range,
-        steps = steps
+        steps = steps,
+        enabled = enabled,
+        onValueChangeFinished = onFinished
     )
 }
 

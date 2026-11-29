@@ -229,9 +229,12 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
         recorder.watermarkTimeTrusted = ntp.synced
         ticker()
         refreshHistory()
-        // 提示方式跟随配置实时切换（语音 / 极速音效 / 静音），无需重启
+        // 提示方式与音量跟随配置实时切换（语音 / 极速音效 / 静音），无需重启
         viewModelScope.launch {
-            config.collect { announcer.setMode(it.audioFeedbackMode) }
+            config.collect {
+                announcer.setMode(it.audioFeedbackMode)
+                announcer.setVolume(it.audioVolume)
+            }
         }
         viewModelScope.launch(Dispatchers.IO) {
             val loaded = configStore.awaitReady() ?: return@launch
@@ -304,6 +307,7 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
 
     /** 退后台 / 来电：立即安全封存已落盘内容，不丢片 */
     fun suspendWork(reason: String) {
+        clearScanFeedback()
         if (stateMachine.state == AppState.RECORDING) {
             stateMachine.onRecordingInterrupted(reason, fatal = false)
             recorder.stop()
@@ -371,6 +375,7 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
         stateMachine.pauseWork()
         recorder.stop()
         monitor.stop()
+        clearScanFeedback()
         // 暂停后灯必须灭、定焦解除，否则镜头会一直烤着并被锁在近处
         _uiState.value = _uiState.value.copy(torchOn = false, focusLocked = false)
         refreshHistory()
@@ -408,6 +413,7 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
      */
     fun finishRecording(): Boolean {
         val saved = stateMachine.manualStopRecording()
+        clearScanFeedback()
         if (saved) refreshHistory()
         return saved
     }
@@ -613,6 +619,18 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
     fun updateConfig(transform: (SessionConfig) -> SessionConfig) {
         configStore.update(transform)
         _uiState.value = _uiState.value.copy(stationId = configStore.current.stationId)
+    }
+
+    /** 设置页「提示音量」：立即落盘并让播报器换档（滑块松手时还会调 [previewAudio] 试听） */
+    fun setAudioVolume(percent: Int) {
+        updateConfig { it.copy(audioVolume = percent) }
+        announcer.setVolume(configStore.current.audioVolume)
+    }
+
+    /** 试听当前音量与当前提示方式（语音念「开始录像」/ 极速音效响一声 / 静音不出声） */
+    fun previewAudio() {
+        announcer.setVolume(configStore.current.audioVolume)
+        announcer.preview()
     }
 
     fun exportCommandCards(preset: CardPreset, onReady: (File?, String?) -> Unit) {
@@ -964,8 +982,26 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
     fun handleScan(event: ScanEvent) {
         feedbackFor(event)?.let { feedback ->
             _uiState.value = _uiState.value.copy(scanFeedback = feedback)
+            // 一次性事件：过一会儿自动清空，避免切 Tab 回来被 LaunchedEffect 重放
+            scheduleFeedbackClear(feedback.timestampMs)
         }
         stateMachine.onScan(event)
+    }
+
+    /** 到点清掉这次反馈；期间如果又扫了新码（时间戳变了）就不动新值 */
+    private fun scheduleFeedbackClear(timestampMs: Long) {
+        mainHandler.postDelayed({
+            if (_uiState.value.scanFeedback?.timestampMs == timestampMs) {
+                _uiState.value = _uiState.value.copy(scanFeedback = null)
+            }
+        }, ScanFeedback.MAX_DISPLAY_AGE_MS)
+    }
+
+    /** 停录 / 暂停 / 退后台时立即清掉，别让旧提示留到下次进工作台 */
+    private fun clearScanFeedback() {
+        if (_uiState.value.scanFeedback != null) {
+            _uiState.value = _uiState.value.copy(scanFeedback = null)
+        }
     }
 
     fun applyScanEvent(event: ScanEvent) = handleScan(event)

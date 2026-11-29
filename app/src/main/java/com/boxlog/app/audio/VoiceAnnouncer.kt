@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.SoundPool
 import android.media.ToneGenerator
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -37,6 +38,15 @@ class VoiceAnnouncer(context: Context) {
 
     @Volatile
     private var mode: AudioFeedbackMode = AudioFeedbackMode.VOICE
+
+    /**
+     * 提示音量（10..100）。
+     *
+     * 三种输出共用这一档：SoundPool 的左右声道增益、ToneGenerator 的 0..100 音量、
+     * TTS 的 `KEY_PARAM_VOLUME`。默认满音量，设置页拖滑块会实时改。
+     */
+    @Volatile
+    private var volumePercent: Int = 100
 
     private var tts: TextToSpeech? = null
     private var toneGenerator: ToneGenerator? = null
@@ -86,6 +96,31 @@ class VoiceAnnouncer(context: Context) {
     fun currentMode(): AudioFeedbackMode = mode
 
     /**
+     * 设置提示音量（10..100）。越界值直接收敛，不做异常提示。
+     *
+     * ToneGenerator 的音量是构造参数，改档必须重建，所以这里先释放（下次播放时按新音量重建）。
+     */
+    fun setVolume(percent: Int) {
+        val next = percent.coerceIn(MIN_VOLUME, MAX_VOLUME)
+        if (next == volumePercent) return
+        volumePercent = next
+        releaseTone()
+        Log.i(TAG, "提示音量 = $next%")
+    }
+
+    fun currentVolume(): Int = volumePercent
+
+    /** 试听：设置页拖完滑块立刻听一耳朵，绕过 800ms 去重窗口，连着调也能听到 */
+    fun preview() {
+        when (mode) {
+            AudioFeedbackMode.MUTE -> Unit
+            AudioFeedbackMode.BEEP_FAST -> playCue(AudioCue.START)
+            AudioFeedbackMode.VOICE ->
+                if (!playPreset(VoicePrompt.START_RECORD)) speakWithTts("开始录像")
+        }
+    }
+
+    /**
      * 统一的"说点什么 / 响一下"入口。
      *
      * 调用方只交中文文案；VOICE 模式下先查预置语音，命中即秒播，未命中才交给 TTS。
@@ -123,7 +158,8 @@ class VoiceAnnouncer(context: Context) {
         val sampleId = soundIds[prompt] ?: return false
         if (!loadedSamples.contains(sampleId)) return false
         lastStreamId?.let { runCatching { pool.stop(it) } }
-        val streamId = runCatching { pool.play(sampleId, 1f, 1f, 1, 0, 1f) }.getOrDefault(0)
+        val gain = volumePercent / 100f
+        val streamId = runCatching { pool.play(sampleId, gain, gain, 1, 0, 1f) }.getOrDefault(0)
         lastStreamId = streamId.takeIf { it != 0 }
         return streamId != 0
     }
@@ -131,9 +167,13 @@ class VoiceAnnouncer(context: Context) {
     private fun speakWithTts(text: String) {
         if (!ready.get()) return
         val now = System.currentTimeMillis()
+        val gain = volumePercent / 100f
         mainHandler.post {
             // QUEUE_FLUSH：打断上一条立即播本次，避免排队把提示音拖到几秒之后
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "boxlog_$now")
+            val params = Bundle().apply {
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, gain)
+            }
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "boxlog_$now")
         }
     }
 
@@ -198,8 +238,10 @@ class VoiceAnnouncer(context: Context) {
         SoundPool.Builder()
             .setMaxStreams(MAX_STREAMS)
             .setAudioAttributes(
+                // 必须走媒体通道：MIUI 等 ROM 会把"系统音效/辅助"通道整体压低，
+                // 而用户按音量键调的是媒体音量——同一条通道才不会出现"调大了还是听不见"。
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
@@ -269,7 +311,7 @@ class VoiceAnnouncer(context: Context) {
         val current = toneGenerator
         if (current != null) return current
         val created = runCatching {
-            ToneGenerator(AudioManager.STREAM_MUSIC, TONE_VOLUME)
+            ToneGenerator(AudioManager.STREAM_MUSIC, volumePercent.coerceIn(0, 100))
         }.getOrNull()
         toneGenerator = created
         return created
@@ -299,6 +341,9 @@ class VoiceAnnouncer(context: Context) {
         private const val MAX_STREAMS = 1
         private const val DEDUPE_WINDOW_MS = 800L
         private const val CUE_DEDUPE_MS = 250L
-        private const val TONE_VOLUME = 85
+
+        /** 与 [com.boxlog.app.model.SessionConfig.MIN_AUDIO_VOLUME] 保持一致 */
+        private const val MIN_VOLUME = 10
+        private const val MAX_VOLUME = 100
     }
 }

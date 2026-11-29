@@ -91,6 +91,7 @@ class ConfigStore(private val context: Context) {
                 prefs[Keys.MIRROR_FLIP] = next.mirrorFlip
                 prefs[Keys.CAPTURE_ASPECT] = next.captureAspect
                 prefs[Keys.AUDIO_FEEDBACK_MODE] = next.audioFeedbackMode.name
+                prefs[Keys.AUDIO_VOLUME] = next.audioVolume
                 prefs[Keys.SHOW_STATION_WATERMARK] = next.showStationWatermark
                 prefs[Keys.SHOW_WAYBILL_WATERMARK] = next.showWaybillWatermark
                 prefs[Keys.SHOW_TIME_WATERMARK] = next.showTimeWatermark
@@ -120,6 +121,8 @@ class ConfigStore(private val context: Context) {
             mirrorFlip = this[Keys.MIRROR_FLIP] ?: defaults.mirrorFlip,
             captureAspect = this[Keys.CAPTURE_ASPECT] ?: defaults.captureAspect,
             audioFeedbackMode = AudioFeedbackMode.fromName(this[Keys.AUDIO_FEEDBACK_MODE]),
+            // 旧配置没有这个键 → 默认满音量，与升级前听感一致
+            audioVolume = this[Keys.AUDIO_VOLUME] ?: defaults.audioVolume,
             showStationWatermark = this[Keys.SHOW_STATION_WATERMARK]
                 ?: defaults.showStationWatermark,
             showWaybillWatermark = this[Keys.SHOW_WAYBILL_WATERMARK]
@@ -147,6 +150,7 @@ class ConfigStore(private val context: Context) {
         val MIRROR_FLIP = booleanPreferencesKey("mirror_flip")
         val CAPTURE_ASPECT = intPreferencesKey("capture_aspect")
         val AUDIO_FEEDBACK_MODE = stringPreferencesKey("audio_feedback_mode")
+        val AUDIO_VOLUME = intPreferencesKey("audio_volume")
         val SHOW_STATION_WATERMARK = booleanPreferencesKey("show_station_watermark")
         val SHOW_WAYBILL_WATERMARK = booleanPreferencesKey("show_waybill_watermark")
         val SHOW_TIME_WATERMARK = booleanPreferencesKey("show_time_watermark")

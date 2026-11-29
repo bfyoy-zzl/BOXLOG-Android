@@ -78,4 +78,47 @@ class SessionConfigCompatTest {
             SessionConfig(trimTailMs = 0L).normalized().trimTailMs
         )
     }
+
+    @Test
+    fun testAudioVolumeDefaultsToFullAndConvertsToGain() {
+        val config = SessionConfig()
+        assertEquals("默认满音量", 100, config.audioVolume)
+        assertEquals(1f, config.audioGain, 0.0001f)
+        assertEquals(SessionConfig.MAX_AUDIO_VOLUME, SessionConfig.DEFAULT.audioVolume)
+    }
+
+    @Test
+    fun testAudioVolumeIsClampedToRange() {
+        // 0 / 负数不能真的变"静音一半"——静音有独立开关，这里收到 10
+        assertEquals(
+            SessionConfig.MIN_AUDIO_VOLUME,
+            SessionConfig(audioVolume = 0).normalized().audioVolume
+        )
+        assertEquals(
+            SessionConfig.MIN_AUDIO_VOLUME,
+            SessionConfig(audioVolume = -30).normalized().audioVolume
+        )
+        assertEquals(
+            SessionConfig.MAX_AUDIO_VOLUME,
+            SessionConfig(audioVolume = 250).normalized().audioVolume
+        )
+    }
+
+    @Test
+    fun testAudioVolumeGainMatchesPercent() {
+        listOf(10, 25, 50, 75, 100).forEach { percent ->
+            val config = SessionConfig(audioVolume = percent).normalized()
+            assertEquals(percent, config.audioVolume)
+            assertEquals(percent / 100f, config.audioGain, 0.0001f)
+        }
+    }
+
+    /** 滑块按 5% 递进：范围内每个档位都必须原样保留，不会被 normalized 改写 */
+    @Test
+    fun testAudioVolumeStepValuesSurviveNormalization() {
+        val step = SessionConfig.AUDIO_VOLUME_STEP
+        (SessionConfig.MIN_AUDIO_VOLUME..SessionConfig.MAX_AUDIO_VOLUME step step).forEach { v ->
+            assertEquals(v, SessionConfig(audioVolume = v).normalized().audioVolume)
+        }
+    }
 }

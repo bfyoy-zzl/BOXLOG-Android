@@ -1,7 +1,9 @@
 package com.boxlog.app.model
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -109,5 +111,18 @@ class ScanFeedbackTest {
     @Test
     fun testIgnoredEventNeverProducesFeedback() {
         assertNull(feedback(ScanEvent.Ignored, AppState.WAITING_WAYBILL))
+    }
+
+    /** 切 Tab 回来时旧反馈必须被挡掉，否则「已开录 · 单号」会重弹一次 */
+    @Test
+    fun testFreshnessWindow() {
+        val now = 1_000_000L
+        assertTrue(ScanFeedback.isFresh(now, now))
+        assertTrue(ScanFeedback.isFresh(now - 500L, now))
+        assertTrue(ScanFeedback.isFresh(now - ScanFeedback.MAX_DISPLAY_AGE_MS, now))
+        assertFalse(ScanFeedback.isFresh(now - ScanFeedback.MAX_DISPLAY_AGE_MS - 1L, now))
+        assertFalse(ScanFeedback.isFresh(now - 60_000L, now))
+        // 时钟回拨（未来时间戳）不该把提示挡掉
+        assertTrue(ScanFeedback.isFresh(now + 200L, now))
     }
 }

@@ -65,6 +65,8 @@ data class SessionConfig(
     val captureAspect: Int = 2,
     /** 反馈提示方式：语音 / 极速音效 / 静音（旧配置无此字段时按语音播报） */
     val audioFeedbackMode: AudioFeedbackMode = AudioFeedbackMode.VOICE,
+    /** 提示音量百分比（10..100）：语音、提示音、TTS 兜底共用同一档音量 */
+    val audioVolume: Int = MAX_AUDIO_VOLUME,
     /** 水印：工位号 */
     val showStationWatermark: Boolean = true,
     /** 水印：运单号 */
@@ -83,8 +85,13 @@ data class SessionConfig(
         dimScreenTimeoutSec = dimScreenTimeoutSec.coerceIn(0, 3600),
         rotationOverride = if (rotationOverride in VALID_ROTATIONS) rotationOverride else 0,
         // 画幅必须明确：老配置的 0（跟随相机）统一收敛到 4:3 默认值
-        captureAspect = if (captureAspect in setOf(1, 2)) captureAspect else 2
+        captureAspect = if (captureAspect in setOf(1, 2)) captureAspect else 2,
+        // 音量为 0 等于静音，但静音有独立开关；这里收到 10 的下限，避免"调到 0 却还在响"
+        audioVolume = audioVolume.coerceIn(MIN_AUDIO_VOLUME, MAX_AUDIO_VOLUME)
     )
+
+    /** 播放增益（0.1..1.0）：SoundPool / TTS 都用它 */
+    val audioGain: Float get() = audioVolume / 100f
 
     /** 截尾窗口（微秒），环形缓冲直接使用 */
     val trimTailUs: Long get() = trimTailMs * 1000L
@@ -96,6 +103,11 @@ data class SessionConfig(
         const val MIN_TRIM_TAIL_MS = 1000L
         const val MAX_TRIM_TAIL_MS = 3000L
         const val TRIM_TAIL_STEP_MS = 500L
+
+        /** 提示音量下限：再低在车间基本听不见，不如直接切静音 */
+        const val MIN_AUDIO_VOLUME = 10
+        const val MAX_AUDIO_VOLUME = 100
+        const val AUDIO_VOLUME_STEP = 5
 
         val DEFAULT = SessionConfig()
 
