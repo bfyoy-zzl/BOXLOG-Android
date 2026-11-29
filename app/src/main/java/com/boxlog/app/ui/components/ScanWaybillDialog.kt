@@ -102,6 +102,8 @@ fun ScanWaybillDialog(
                                 return@addListener
                             }
                             runCatching {
+                                // 反查**固定用后置**：它要扫的是贴在外箱上的面单，
+                                // 不能跟着工位「前置镜头」设置跑偏
                                 provider.bindToLifecycle(
                                     lifecycleOwner,
                                     CameraSelector.DEFAULT_BACK_CAMERA,

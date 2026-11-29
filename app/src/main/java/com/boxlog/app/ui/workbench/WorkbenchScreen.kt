@@ -92,6 +92,7 @@ import com.boxlog.app.model.CommandType
 import com.boxlog.app.model.ScanFeedback
 import com.boxlog.app.model.ScanFeedbackKind
 import com.boxlog.app.model.WorkbenchStatusText
+import com.boxlog.app.model.ZoomLevels
 import com.boxlog.app.ui.BoxLogViewModel
 import com.boxlog.app.ui.WorkbenchUiState
 import com.boxlog.app.ui.theme.PanelDark
@@ -140,6 +141,13 @@ fun WorkbenchScreen(
     val dimmed = manualDim || autoDim
     // 预览区实际像素尺寸：点击对焦要把它换算成相机缓冲区的归一化坐标
     var previewSize by remember { mutableStateOf(IntSize.Zero) }
+
+    // 后置多焦段：档位完全由相机自报的区间决定（超广角 / 2x 有没有都不写死）
+    val zoomLevels = remember(uiState.zoomMinRatio, uiState.zoomMaxRatio) {
+        ZoomLevels.levels(uiState.zoomMinRatio, uiState.zoomMaxRatio)
+    }
+    val showZoomBar = !uiState.cameraFront && !dimmed && zoomLevels.size > 1 &&
+        (uiState.state == AppState.WAITING_WAYBILL || uiState.state == AppState.RECORDING)
 
     // 扫码反馈：边框一次性闪 350ms，胶囊停留约 1.2s 后淡出
     val flashAlpha = remember { Animatable(0f) }
@@ -411,7 +419,8 @@ fun WorkbenchScreen(
             }
         }
 
-        // 右上角悬浮控制卡：补光 / 定焦 / 息屏
+        // 右上角悬浮控制卡：补光 / 定焦 / 息屏。
+        // 前置没有闪光灯、定焦镜头没有 AF —— 按真实能力隐藏，而不是灰着让人反复点。
         Column(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -419,22 +428,26 @@ fun WorkbenchScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.End
         ) {
-            FloatingAction(
-                icon = Icons.Filled.FlashOn,
-                label = if (uiState.torchOn) "补光 开" else "补光 关",
-                active = uiState.torchOn,
-                enabled = uiState.torchAvailable
-            ) {
-                lastInteraction = System.currentTimeMillis()
-                viewModel.toggleTorch()
+            if (uiState.cameraHasFlash) {
+                FloatingAction(
+                    icon = Icons.Filled.FlashOn,
+                    label = if (uiState.torchOn) "补光 开" else "补光 关",
+                    active = uiState.torchOn,
+                    enabled = uiState.torchAvailable
+                ) {
+                    lastInteraction = System.currentTimeMillis()
+                    viewModel.toggleTorch()
+                }
             }
-            FloatingAction(
-                icon = Icons.Filled.CenterFocusStrong,
-                label = if (uiState.focusLocked) "定焦 开" else "定焦 关",
-                active = uiState.focusLocked
-            ) {
-                lastInteraction = System.currentTimeMillis()
-                viewModel.toggleFocusLock()
+            if (uiState.cameraSupportsFocus) {
+                FloatingAction(
+                    icon = Icons.Filled.CenterFocusStrong,
+                    label = if (uiState.focusLocked) "定焦 开" else "定焦 关",
+                    active = uiState.focusLocked
+                ) {
+                    lastInteraction = System.currentTimeMillis()
+                    viewModel.toggleFocusLock()
+                }
             }
             FloatingAction(
                 icon = Icons.Filled.DarkMode,
@@ -467,6 +480,19 @@ fun WorkbenchScreen(
                 )
             }
             if (uiState.timeline.isNotEmpty()) Spacer(Modifier.height(8.dp))
+
+            // 焦段胶囊条：紧贴操作栏上方（录像中位于快捷打标条之上），居中且极简，
+            // 只占一行高度，绝不侵入中心拆包区。
+            if (showZoomBar) {
+                ZoomBar(
+                    levels = zoomLevels,
+                    currentRatio = uiState.zoomRatio,
+                    onSelect = { ratio ->
+                        lastInteraction = System.currentTimeMillis()
+                        viewModel.setZoomRatio(ratio)
+                    }
+                )
+            }
 
             // 录像中才出现的快捷打标胶囊：与扫码指令完全等价，作废需二次确认
             AnimatedVisibility(
@@ -696,6 +722,55 @@ private fun FloatingAction(
 
 /** 底部操作栏固定高度：三态共用，切换只换内容不换尺寸 */
 private val ActionBarHeight = 60.dp
+
+/**
+ * 焦段胶囊条：`0.6x / 1x / 2x` 居中一排，当前档用科技蓝实心高亮。
+ *
+ * 只有一档时上层已经把它藏掉（没有可选项，留着纯挡画面）。
+ * 点击直接下发 `setZoomRatio`，录像中也不中断。
+ */
+@Composable
+private fun ZoomBar(
+    levels: List<ZoomLevels.Level>,
+    currentRatio: Float,
+    onSelect: (Float) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+        horizontalArrangement = Arrangement.Center
+    ) {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(Color(0xB30A0C10))
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            levels.forEach { level ->
+                val selected = ZoomLevels.isActive(level, currentRatio)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (selected) TechBlue else Color.Transparent)
+                        .clickable { onSelect(level.ratio) }
+                        .padding(horizontal = 16.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = level.label,
+                        color = if (selected) Color.White else Color(0xFFB6C0CC),
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
 
 /** 状态 A：全宽「开始工作」 */
 @Composable

@@ -16,6 +16,22 @@ enum class VideoResolution(
     }
 }
 
+/**
+ * 使用哪一颗摄像头。
+ *
+ * 只有两颗物理镜头可选：工位取证必须能看到包裹，前置只用于对镜自证 / 双人复核场景。
+ */
+enum class CameraFacing(val label: String) {
+    BACK("后置镜头"),
+    FRONT("前置镜头");
+
+    companion object {
+        /** 旧配置没有这个字段时回落后置，保证向后兼容 */
+        fun fromName(name: String?): CameraFacing =
+            entries.firstOrNull { it.name == name } ?: BACK
+    }
+}
+
 /** 扫码/录制反馈的提示方式 */
 enum class AudioFeedbackMode(val label: String) {
     /** 中文语音播报（默认） */
@@ -65,6 +81,15 @@ data class SessionConfig(
     val captureAspect: Int = 2,
     /** 反馈提示方式：语音 / 极速音效 / 静音（旧配置无此字段时按语音播报） */
     val audioFeedbackMode: AudioFeedbackMode = AudioFeedbackMode.VOICE,
+    /** 使用哪颗摄像头（旧配置无此字段时按后置） */
+    val cameraFacing: CameraFacing = CameraFacing.BACK,
+    /**
+     * 上次所选焦段（后置多焦段切换用）。
+     *
+     * 这里只保存"用户意图"，真正的合法区间由**绑定后的相机能力**决定：
+     * 同一份配置换台设备（0.6x 超广角 / 无变焦）会被 [ZoomLevels.clamp] 收进该机范围。
+     */
+    val zoomRatio: Float = 1.0f,
     /** 提示音量百分比（10..100）：语音、提示音、TTS 兜底共用同一档音量 */
     val audioVolume: Int = MAX_AUDIO_VOLUME,
     /** 水印：工位号 */
@@ -90,7 +115,10 @@ data class SessionConfig(
         // 画幅必须明确：老配置的 0（跟随相机）统一收敛到 4:3 默认值
         captureAspect = if (captureAspect in setOf(1, 2)) captureAspect else 2,
         // 音量为 0 等于静音，但静音有独立开关；这里收到 10 的下限，避免"调到 0 却还在响"
-        audioVolume = audioVolume.coerceIn(MIN_AUDIO_VOLUME, MAX_AUDIO_VOLUME)
+        audioVolume = audioVolume.coerceIn(MIN_AUDIO_VOLUME, MAX_AUDIO_VOLUME),
+        // 焦段只做"不可能值"兜底：0 / 负数 / NaN 会让 CameraX 直接抛异常，
+        // 真正能被该机接受的区间要到相机绑定后才知道（见 ZoomLevels.clamp）
+        zoomRatio = ZoomLevels.clamp(zoomRatio, ZoomLevels.MIN_SAVED_ZOOM, ZoomLevels.MAX_SAVED_ZOOM)
     )
 
     /** 播放增益（0.1..1.0）：SoundPool / TTS 都用它 */

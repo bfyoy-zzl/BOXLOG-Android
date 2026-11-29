@@ -145,4 +145,69 @@ class SessionConfigCompatTest {
         assertEquals("工位02", SessionConfig.stationIdOrDefault("工位02"))
         assertEquals("工位01", SessionConfig.DEFAULT.stationId)
     }
+
+    // ------------------------------------------------------------ 镜头与焦段
+
+    /** 旧配置没有镜头字段：必须回落成"后置 + 1x"，与升级前完全一致 */
+    @Test
+    fun testCameraFacingDefaultsToBack() {
+        assertEquals(CameraFacing.BACK, SessionConfig().cameraFacing)
+        assertEquals(CameraFacing.BACK, CameraFacing.fromName(null))
+        // 枚举被改名 / 写入脏值 → 仍要能启动
+        assertEquals(CameraFacing.BACK, CameraFacing.fromName("WHATEVER"))
+        assertEquals(CameraFacing.FRONT, CameraFacing.fromName("FRONT"))
+    }
+
+    @Test
+    fun testZoomRatioDefaultsToOne() {
+        assertEquals(1f, SessionConfig().zoomRatio, 0.0001f)
+        assertEquals(1f, SessionConfig.DEFAULT.zoomRatio, 0.0001f)
+    }
+
+    /** 用户选的 0.6x / 2x 必须原样保留，不能被 normalized 抹成 1x */
+    @Test
+    fun testZoomRatioSurvivesNormalization() {
+        listOf(0.5f, 0.6f, 1f, 2f, 3f, 5f).forEach { ratio ->
+            assertEquals(
+                "焦段 $ratio 必须原样保留",
+                ratio,
+                SessionConfig(zoomRatio = ratio).normalized().zoomRatio,
+                0.0001f
+            )
+        }
+    }
+
+    /** 非法焦段（0 / 负数 / NaN）会让 CameraX 抛异常，必须在配置层就挡掉 */
+    @Test
+    fun testIllegalZoomRatioIsClamped() {
+        assertEquals(
+            ZoomLevels.MIN_SAVED_ZOOM,
+            SessionConfig(zoomRatio = 0f).normalized().zoomRatio,
+            0.0001f
+        )
+        assertEquals(
+            ZoomLevels.MIN_SAVED_ZOOM,
+            SessionConfig(zoomRatio = -2f).normalized().zoomRatio,
+            0.0001f
+        )
+        assertEquals(
+            ZoomLevels.MAX_SAVED_ZOOM,
+            SessionConfig(zoomRatio = 99f).normalized().zoomRatio,
+            0.0001f
+        )
+        val nan = SessionConfig(zoomRatio = Float.NaN).normalized().zoomRatio
+        assertTrue("NaN 必须收敛成合法值", nan.isFinite() && nan > 0f)
+    }
+
+    @Test
+    fun testCameraFacingSurvivesNormalization() {
+        assertEquals(
+            CameraFacing.FRONT,
+            SessionConfig(cameraFacing = CameraFacing.FRONT).normalized().cameraFacing
+        )
+        assertEquals(
+            CameraFacing.BACK,
+            SessionConfig(cameraFacing = CameraFacing.BACK).normalized().cameraFacing
+        )
+    }
 }

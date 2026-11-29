@@ -41,9 +41,11 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.boxlog.app.model.CameraFacing
 import com.boxlog.app.model.RecordingRecord
 import com.boxlog.app.model.RecordingSnapshot
 import com.boxlog.app.model.SessionConfig
+import com.boxlog.app.model.ZoomLevels
 import com.boxlog.app.storage.BookmarkJsonStore
 import com.boxlog.app.storage.CrashLog
 import com.boxlog.app.storage.FileNamingHelper
@@ -128,6 +130,12 @@ class VideoRecorderController(
 
     /** 当前绑定的相机；补光灯 / 手动对焦都要通过它下发 */
     @Volatile private var camera: Camera? = null
+
+    /** 当前绑定镜头的真实能力（前置 / 闪光灯 / AF / 变焦区间），UI 靠它决定显隐 */
+    @Volatile private var capabilities: CameraCapabilities = CameraCapabilities()
+
+    /** 当前生效的变焦比例（1f = 未变焦） */
+    @Volatile private var appliedZoom: Float = 1f
 
     /** 用户期望的补光灯状态：相机尚未绑定时先记下，绑定后自动补发 */
     @Volatile private var torchRequested: Boolean = false
@@ -249,6 +257,9 @@ class VideoRecorderController(
         lockedFocusDistance = -1f
         pipelineRestarting = false
         pipelineEpoch++
+        // 绑定前先把"上次焦段"放到 UI 能读到的位置：等相机真正出流大约 1 秒，
+        // 这期间焦段栏不该先显示 1x 再跳到保存值
+        appliedZoom = configProvider().zoomRatio
         // 编码器不能在这里建：画布尺寸必须等相机给出**真实缓冲区尺寸**后才能定，
         // 提前用"设置里选的比例"建画布正是历史上画面被拉伸的根源。
         runCatching { File(context.filesDir, "camera_pipeline.log").writeText("") }
@@ -408,9 +419,11 @@ class VideoRecorderController(
 
     // ------------------------------------------------------------ 补光 / 定焦
 
-    /** 设备是否有可用的闪光灯（没有就置灰按钮，而不是点了没反应） */
-    fun isTorchAvailable(): Boolean =
-        runCatching { camera?.cameraInfo?.hasFlashUnit() == true }.getOrDefault(false)
+    /** 设备是否有可用的闪光灯（前置没有；没有就置灰按钮，而不是点了没反应） */
+    fun isTorchAvailable(): Boolean = runCatching {
+        val info = camera?.cameraInfo ?: return@runCatching false
+        info.lensFacing != CameraSelector.LENS_FACING_FRONT && info.hasFlashUnit()
+    }.getOrDefault(false)
 
     fun isTorchEnabled(): Boolean = torchRequested
 
@@ -589,6 +602,7 @@ class VideoRecorderController(
     }
 
     /** 后置摄像头是否支持物理关闭自动对焦（决定能否真正锁死） */
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
     private fun supportsAfOff(): Boolean = runCatching {
         val info = camera?.cameraInfo ?: return@runCatching false
         val modes = Camera2CameraInfo.from(info)
@@ -798,15 +812,21 @@ class VideoRecorderController(
         runCatching {
             val bound = provider.bindToLifecycle(
                 owner,
-                CameraSelector.DEFAULT_BACK_CAMERA,
+                // 反查关掉后按**当前配置**的镜头绑回来，前置工位不能又变回后置
+                resolveSelector(provider, configProvider().cameraFacing),
                 preview,
                 analysis
             )
             camera = bound
-            if (torchRequested && bound.cameraInfo.hasFlashUnit()) {
+            refreshCapabilities(bound)
+            val caps = capabilities
+            if (torchRequested && caps.hasFlash) {
                 bound.cameraControl.enableTorch(true)
             }
-            if (focusLocked) focusAt(lastFocusNormX, lastFocusNormY, lockAfterFocus = true)
+            if (focusLocked && caps.supportsAutoFocus) {
+                focusAt(lastFocusNormX, lastFocusNormY, lockAfterFocus = true)
+            }
+            restoreZoom(caps)
         }.onFailure { diag("camera resume after lookup failed: ${it.message}") }
         diag("camera resumed after lookup")
     }
@@ -1274,6 +1294,119 @@ class VideoRecorderController(
         }
     }
 
+    // ------------------------------------------------------------ 镜头（前后摄 / 变焦）
+
+    /**
+     * 按配置选后置或前置；设备没有该镜头时**安全回落后置**。
+     *
+     * 前置在某些平板上可能不存在（或不可动态添加），直接 bind 会抛
+     * `IllegalArgumentException`，表现为"点开始工作直接失败"。
+     */
+    private fun resolveSelector(
+        provider: ProcessCameraProvider,
+        facing: CameraFacing
+    ): CameraSelector {
+        val wanted = if (facing == CameraFacing.FRONT) {
+            CameraSelector.DEFAULT_FRONT_CAMERA
+        } else {
+            CameraSelector.DEFAULT_BACK_CAMERA
+        }
+        val available = runCatching { provider.hasCamera(wanted) }.getOrDefault(false)
+        if (available) return wanted
+        diag("camera facing=$facing unavailable, fallback to BACK")
+        return CameraSelector.DEFAULT_BACK_CAMERA
+    }
+
+    /**
+     * 重读当前镜头的真实能力。
+     *
+     * `zoomState` 是 StateFlow 的 value，绑定瞬间可能是 null，因此这里既在绑定时调、
+     * 也被 [cameraCapabilities] 在 ticker 里反复调用 —— 一旦相机报出区间，
+     * 焦段栏下一拍就会出现，不需要用户重开工作。
+     */
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
+    private fun refreshCapabilities(cam: Camera? = camera) {
+        if (cam == null) {
+            capabilities = CameraCapabilities()
+            return
+        }
+        val info = cam.cameraInfo
+        val front = runCatching { info.lensFacing == CameraSelector.LENS_FACING_FRONT }
+            .getOrDefault(false)
+        val flash = runCatching { info.hasFlashUnit() }.getOrDefault(false)
+        val supportsAf = runCatching {
+            val modes = Camera2CameraInfo.from(info)
+                .getCameraCharacteristic(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+            // 只有 [OFF] 的机型是定焦镜头：此时定焦按钮无意义
+            modes?.any { it != CameraMetadata.CONTROL_AF_MODE_OFF } == true
+        }.getOrDefault(!front)
+        val zoom = runCatching { info.zoomState.value }.getOrNull()
+        capabilities = CameraCapabilities(
+            isFront = front,
+            hasFlash = flash && !front,
+            supportsAutoFocus = supportsAf,
+            minZoomRatio = zoom?.minZoomRatio ?: 1f,
+            maxZoomRatio = zoom?.maxZoomRatio ?: 1f,
+            bound = true
+        )
+    }
+
+    /** UI 每秒读一次：既拿能力也顺手把 `zoomState` 补上新值 */
+    fun cameraCapabilities(): CameraCapabilities {
+        refreshCapabilities()
+        return capabilities
+    }
+
+    /** 当前是前置镜头（未绑定时按配置推断，避免 UI 闪一下后置的按钮） */
+    fun isFrontCamera(): Boolean {
+        val caps = capabilities
+        return if (caps.bound) caps.isFront else configProvider().cameraFacing == CameraFacing.FRONT
+    }
+
+    /** 当前生效的变焦比例 */
+    fun currentZoomRatio(): Float = appliedZoom
+
+    /**
+     * 后置多焦段切换。
+     *
+     * 直接走 `CameraControl.setZoomRatio`：**不重启相机、不重建画布**，
+     * 录像中切换也不会断流（这是"无缝变焦"与"换画幅"最本质的区别）。
+     *
+     * @return 夹紧后真正下发的比例（调用方据此落盘，保证配置与实际一致）
+     */
+    fun setZoomRatio(ratio: Float): Float {
+        val cam = camera
+        val caps = capabilities
+        val target = if (cam == null || !caps.bound) {
+            // 还没绑定：只挡非法值，等绑定后由 restoreZoom 再按真机区间夹一次
+            ZoomLevels.clamp(ratio, ZoomLevels.MIN_SAVED_ZOOM, ZoomLevels.MAX_SAVED_ZOOM)
+        } else {
+            ZoomLevels.clamp(ratio, caps.minZoomRatio, caps.maxZoomRatio)
+        }
+        appliedZoom = target
+        if (cam != null) {
+            runCatching { cam.cameraControl.setZoomRatio(target) }
+                .onFailure { diag("setZoomRatio($target) failed: ${it.message}") }
+            diag("zoom -> $target (range ${caps.minZoomRatio}..${caps.maxZoomRatio})")
+        }
+        return target
+    }
+
+    /**
+     * 绑定就绪后恢复上次焦段。
+     *
+     * 前置一律回 1x：自拍本来就不需要裁切放大，沿用一个 2x 会让画面糊成一片。
+     */
+    private fun restoreZoom(caps: CameraCapabilities) {
+        val requested = if (caps.isFront) ZoomLevels.NORMAL_RATIO else configProvider().zoomRatio
+        val target = ZoomLevels.clamp(requested, caps.minZoomRatio, caps.maxZoomRatio)
+        appliedZoom = target
+        val cam = camera ?: return
+        runCatching { cam.cameraControl.setZoomRatio(target) }
+            .onFailure { diag("restoreZoom($target) failed: ${it.message}") }
+        diag("zoom restored $target (requested=$requested range=${caps.minZoomRatio}..${caps.maxZoomRatio})")
+    }
+
     // ------------------------------------------------------------ 相机
 
     @SuppressLint("UnsafeOptInUsageError")
@@ -1287,8 +1420,9 @@ class VideoRecorderController(
             try {
                 val provider = future.get()
                 cameraProvider = provider
-                val selector = CameraSelector.DEFAULT_BACK_CAMERA
-                // 传感器方向要先拿到：它决定了相机缓冲区是横的还是竖的
+                // 前后摄由设置决定；设备没有前置时安全回落后置，绝不因此开不了工
+                val selector = resolveSelector(provider, configProvider().cameraFacing)
+                // 传感器方向要先拿到：它决定了相机缓冲区是横的还是竖的（前置通常是 270）
                 sensorOrientation = runCatching {
                     val info = selector.filter(provider.availableCameraInfos).firstOrNull()
                     info?.let {
@@ -1300,6 +1434,7 @@ class VideoRecorderController(
                 val targetRotation = displaySurfaceRotation()
                 diag(
                     "camera bound sensorRotationDegrees=$sensorOrientation " +
+                        "facing=${configProvider().cameraFacing} " +
                         "displayRotation=${displayRotationDegrees()} " +
                         "targetRotation=$targetRotation captureAspect=${configProvider().captureAspect}"
                 )
@@ -1381,15 +1516,35 @@ class VideoRecorderController(
                 workbenchAnalysis = analysis
                 workbenchLifecycleOwner = lifecycleOwner
                 cameraPausedForLookup = false
-                // 保存 Camera 引用：补光灯 / 定焦都挂在 CameraControl 上
+                // 保存 Camera 引用：补光灯 / 定焦 / 变焦都挂在 CameraControl 上
                 camera = bound
+                // 能力必须每次绑定时重读：换镜头后闪光灯 / AF / 变焦区间全都变了
+                refreshCapabilities(bound)
+                val caps = capabilities
+                if (caps.isFront) {
+                    // 前置没有闪光灯、多数没有 AF：把意图一并清掉，
+                    // 否则一旦切回后置会自动把灯点亮 / 把焦点钉死，用户以为见鬼
+                    torchRequested = false
+                    focusLocked = false
+                    lockedFocusDistance = -1f
+                    lastAfState = -1
+                    diag("front camera bound: torch/focus intent cleared")
+                }
                 runCatching {
-                    if (torchRequested && bound.cameraInfo.hasFlashUnit()) {
+                    if (torchRequested && caps.hasFlash) {
                         bound.cameraControl.enableTorch(true)
                     }
-                    if (focusLocked) focusAt(lastFocusNormX, lastFocusNormY, lockAfterFocus = true)
+                    if (focusLocked && caps.supportsAutoFocus) {
+                        focusAt(lastFocusNormX, lastFocusNormY, lockAfterFocus = true)
+                    }
                 }
-                diag("camera bound hasFlashUnit=${runCatching { bound.cameraInfo.hasFlashUnit() }.getOrDefault(false)}")
+                // 后置恢复上次焦段；前置统一回 1x（自拍不需要裁切放大）
+                restoreZoom(caps)
+                diag(
+                    "camera bound hasFlashUnit=${caps.hasFlash} front=${caps.isFront} " +
+                        "af=${caps.supportsAutoFocus} zoom=${caps.minZoomRatio}..${caps.maxZoomRatio} " +
+                        "appliedZoom=$appliedZoom"
+                )
 
                 // 记录分析流真实尺寸：它和预览同属相机输出，可反推相机是否横屏出图
                 runCatching {
@@ -1473,6 +1628,8 @@ class VideoRecorderController(
         // 统一收灯、解除定焦：暂停/退出后镜头不能继续烤着，也不能保持锁定焦点
         runCatching { resetCameraControls() }
         camera = null
+        capabilities = CameraCapabilities()
+        appliedZoom = 1f
         runCatching { audioRecord?.stop() }
         runCatching { audioRecord?.release() }
         audioRecord = null

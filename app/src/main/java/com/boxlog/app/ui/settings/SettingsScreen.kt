@@ -46,6 +46,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.boxlog.app.BuildConfig
 import com.boxlog.app.model.AppState
 import com.boxlog.app.model.AudioFeedbackMode
+import com.boxlog.app.model.CameraFacing
 import com.boxlog.app.model.SessionConfig
 import com.boxlog.app.model.VideoResolution
 import com.boxlog.app.storage.CommandCardSpec
@@ -182,6 +183,20 @@ fun SettingsScreen(
 
         // ---------------------------------------------------- 2. 画面与水印
         SectionCard("画面与水印") {
+            ItemTitle("摄像头")
+            Spacer(Modifier.height(8.dp))
+            ChoiceRow {
+                CameraFacing.entries.forEach { facing ->
+                    FilterChip(
+                        selected = config.cameraFacing == facing,
+                        // 换镜头要重绑相机与画布，录像中重建会丢帧
+                        enabled = !recording,
+                        onClick = { viewModel.setCameraFacing(facing) },
+                        label = { Text(facing.label) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
             ItemTitle("画面旋转")
             Spacer(Modifier.height(8.dp))
             ChoiceRow {

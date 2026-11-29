@@ -15,6 +15,7 @@ import com.boxlog.app.clock.NtpClock
 import com.boxlog.app.data.ConfigStore
 import com.boxlog.app.model.AppState
 import com.boxlog.app.model.Bookmark
+import com.boxlog.app.model.CameraFacing
 import com.boxlog.app.model.CommandType
 import com.boxlog.app.model.LookupPolicy
 import com.boxlog.app.model.RecordingRecord
@@ -80,6 +81,17 @@ data class WorkbenchUiState(
     val torchAvailable: Boolean = false,
     /** 是否锁定对焦 */
     val focusLocked: Boolean = false,
+    /** 当前是否前置镜头（前置隐藏焦段栏、补光、定焦） */
+    val cameraFront: Boolean = false,
+    /** 当前镜头是否有闪光灯（前置 / 无灯设备隐藏「补光」） */
+    val cameraHasFlash: Boolean = true,
+    /** 当前镜头是否支持自动对焦（定焦镜头隐藏「定焦」） */
+    val cameraSupportsFocus: Boolean = true,
+    /** 相机自报的变焦区间（1x~1x 表示定焦机，焦段栏自动隐藏） */
+    val zoomMinRatio: Float = 1f,
+    val zoomMaxRatio: Float = 1f,
+    /** 当前生效的焦段 */
+    val zoomRatio: Float = 1f,
     /** 今日已录单数 */
     val todayCount: Int = 0,
     /** 今日异常单数 */
@@ -285,20 +297,36 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
                     val battery = monitor.batteryPercent()
                     val rotation = recorder.currentRotationDegrees()
                     val mirror = recorder.currentMirror()
-                    // 相机是异步绑定的，isTorchAvailable 必须持续刷新，否则补光按钮永远灰着
+                    // 相机是异步绑定的，补光/定焦/变焦区间必须持续刷新，
+                    // 否则前置切回来以后按钮还是老样子
+                    val caps = recorder.cameraCapabilities()
                     val torchAvailable = recorder.isTorchAvailable()
-                    if (available != _uiState.value.storageBytes ||
-                        battery != _uiState.value.batteryPercent ||
-                        rotation != _uiState.value.rotationDegrees ||
-                        mirror != _uiState.value.mirrorEnabled ||
-                        torchAvailable != _uiState.value.torchAvailable
+                    val zoom = recorder.currentZoomRatio()
+                    val current = _uiState.value
+                    if (available != current.storageBytes ||
+                        battery != current.batteryPercent ||
+                        rotation != current.rotationDegrees ||
+                        mirror != current.mirrorEnabled ||
+                        torchAvailable != current.torchAvailable ||
+                        caps.isFront != current.cameraFront ||
+                        caps.hasFlash != current.cameraHasFlash ||
+                        caps.supportsAutoFocus != current.cameraSupportsFocus ||
+                        caps.minZoomRatio != current.zoomMinRatio ||
+                        caps.maxZoomRatio != current.zoomMaxRatio ||
+                        zoom != current.zoomRatio
                     ) {
-                        _uiState.value = _uiState.value.copy(
+                        _uiState.value = current.copy(
                             storageBytes = available,
                             batteryPercent = battery,
                             rotationDegrees = rotation,
                             mirrorEnabled = mirror,
-                            torchAvailable = torchAvailable
+                            torchAvailable = torchAvailable,
+                            cameraFront = caps.isFront,
+                            cameraHasFlash = caps.hasFlash,
+                            cameraSupportsFocus = caps.supportsAutoFocus,
+                            zoomMinRatio = caps.minZoomRatio,
+                            zoomMaxRatio = caps.maxZoomRatio,
+                            zoomRatio = zoom
                         )
                     }
                 }
@@ -363,11 +391,18 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         stateMachine.startWork()
+        val caps = recorder.cameraCapabilities()
         _uiState.value = _uiState.value.copy(
             stationId = configStore.current.stationId,
             rotationDegrees = recorder.currentRotationDegrees(),
             mirrorEnabled = recorder.currentMirror(),
-            torchAvailable = recorder.isTorchAvailable()
+            torchAvailable = recorder.isTorchAvailable(),
+            cameraFront = caps.isFront,
+            cameraHasFlash = caps.hasFlash,
+            cameraSupportsFocus = caps.supportsAutoFocus,
+            zoomMinRatio = caps.minZoomRatio,
+            zoomMaxRatio = caps.maxZoomRatio,
+            zoomRatio = recorder.currentZoomRatio()
         )
         return true
     }
@@ -509,6 +544,11 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
 
     /** 锁定对焦（定焦）：避免镜头在包裹与桌面之间反复拉风箱 */
     fun toggleFocusLock() {
+        // 定焦镜头 / 前置无 AF：按下去也不会有反应，直接说明原因
+        if (!_uiState.value.cameraSupportsFocus) {
+            appendTimeline("当前镜头不支持自动对焦")
+            return
+        }
         val next = !_uiState.value.focusLocked
         recorder.setFocusLocked(next)
         _uiState.value = _uiState.value.copy(focusLocked = next)
@@ -639,6 +679,51 @@ class BoxLogViewModel(application: Application) : AndroidViewModel(application) 
         if (configStore.current.videoResolution == resolution) return
         updateConfig { it.copy(videoResolution = resolution) }
         rebuildPipelineForCaptureConfig("画质")
+    }
+
+    /**
+     * 设置页「摄像头」：后置 / 前置。
+     *
+     * 换镜头等于换一套流与画布（前置传感器方向、缓冲区比例都可能不同），
+     * 所以和画幅一样必须重绑；`WAITING_WAYBILL` 下无感热重建，录像中在 UI 层已禁用。
+     */
+    fun setCameraFacing(facing: CameraFacing) {
+        if (configStore.current.cameraFacing == facing) return
+        updateConfig { it.copy(cameraFacing = facing) }
+        val front = facing == CameraFacing.FRONT
+        // 前置没有补光/定焦：状态立刻归位，不等下一轮 ticker；
+        // 切回后置时保留当前焦段显示，真正的合法区间由绑定后的 restoreZoom 决定
+        _uiState.value = if (front) {
+            _uiState.value.copy(
+                cameraFront = true,
+                cameraHasFlash = false,
+                torchOn = false,
+                focusLocked = false,
+                zoomRatio = 1f,
+                zoomMinRatio = 1f,
+                zoomMaxRatio = 1f
+            )
+        } else {
+            _uiState.value.copy(
+                cameraFront = false,
+                cameraHasFlash = true,
+                torchOn = false,
+                focusLocked = false
+            )
+        }
+        rebuildPipelineForCaptureConfig("摄像头")
+        appendTimeline(if (front) "已切换到前置镜头" else "已切换到后置镜头")
+    }
+
+    /**
+     * 工作台焦段切换：立即生效并落盘（下次开工自动恢复）。
+     *
+     * 不走热重建 —— `setZoomRatio` 只是给 `CameraControl` 下参数，录像中切也不断流。
+     */
+    fun setZoomRatio(ratio: Float) {
+        val applied = recorder.setZoomRatio(ratio)
+        configStore.update { it.copy(zoomRatio = applied) }
+        _uiState.value = _uiState.value.copy(zoomRatio = applied)
     }
 
     /**

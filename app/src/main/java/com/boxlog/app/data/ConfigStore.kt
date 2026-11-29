@@ -5,11 +5,13 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.boxlog.app.model.AudioFeedbackMode
+import com.boxlog.app.model.CameraFacing
 import com.boxlog.app.model.SessionConfig
 import com.boxlog.app.model.VideoResolution
 import kotlinx.coroutines.CompletableDeferred
@@ -92,6 +94,8 @@ class ConfigStore(private val context: Context) {
                 prefs[Keys.CAPTURE_ASPECT] = next.captureAspect
                 prefs[Keys.AUDIO_FEEDBACK_MODE] = next.audioFeedbackMode.name
                 prefs[Keys.AUDIO_VOLUME] = next.audioVolume
+                prefs[Keys.CAMERA_FACING] = next.cameraFacing.name
+                prefs[Keys.ZOOM_RATIO] = next.zoomRatio
                 prefs[Keys.SHOW_STATION_WATERMARK] = next.showStationWatermark
                 prefs[Keys.SHOW_WAYBILL_WATERMARK] = next.showWaybillWatermark
                 prefs[Keys.SHOW_TIME_WATERMARK] = next.showTimeWatermark
@@ -125,6 +129,9 @@ class ConfigStore(private val context: Context) {
             audioFeedbackMode = AudioFeedbackMode.fromName(this[Keys.AUDIO_FEEDBACK_MODE]),
             // 旧配置没有这个键 → 默认满音量，与升级前听感一致
             audioVolume = this[Keys.AUDIO_VOLUME] ?: defaults.audioVolume,
+            // 旧配置没有镜头字段 → 后置 + 1x（与升级前完全一致）
+            cameraFacing = CameraFacing.fromName(this[Keys.CAMERA_FACING]),
+            zoomRatio = this[Keys.ZOOM_RATIO] ?: defaults.zoomRatio,
             showStationWatermark = this[Keys.SHOW_STATION_WATERMARK]
                 ?: defaults.showStationWatermark,
             showWaybillWatermark = this[Keys.SHOW_WAYBILL_WATERMARK]
@@ -153,6 +160,8 @@ class ConfigStore(private val context: Context) {
         val CAPTURE_ASPECT = intPreferencesKey("capture_aspect")
         val AUDIO_FEEDBACK_MODE = stringPreferencesKey("audio_feedback_mode")
         val AUDIO_VOLUME = intPreferencesKey("audio_volume")
+        val CAMERA_FACING = stringPreferencesKey("camera_facing")
+        val ZOOM_RATIO = floatPreferencesKey("zoom_ratio")
         val SHOW_STATION_WATERMARK = booleanPreferencesKey("show_station_watermark")
         val SHOW_WAYBILL_WATERMARK = booleanPreferencesKey("show_waybill_watermark")
         val SHOW_TIME_WATERMARK = booleanPreferencesKey("show_time_watermark")
